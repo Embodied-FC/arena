@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>官方裁判台 · EFC Arena</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="./gc.css">
+  <script type="module" src="./gc.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="mast-inner">
+      <h1>EFC 裁判台</h1>
+      <div class="net" id="connection" data-state="connecting" role="status">
+        <span class="lamp" aria-hidden="true"></span><span id="connection-text">正在连接</span>
+      </div>
+      <select id="theme" aria-label="界面主题">
+        <option value="auto">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+    </div>
+  </header>
+  <main class="desk">
+    <section class="board" aria-label="比赛比分与时间" id="scoreboard">
+      <div class="board-team side-a" id="score-team-a">
+        <div class="team-id"><span id="team-a">队伍 A</span></div>
+        <div class="score" id="score-a">–</div>
+        <div class="board-caption" id="team-number-a">—</div>
+      </div>
+      <div class="board-center">
+        <div class="state-badge" id="phase" data-tone="idle">等待连接</div>
+        <div class="clock" id="clock" aria-label="比赛剩余时间">--:--</div>
+        <div class="board-caption" id="period">官方比赛时钟</div>
+        <div class="ball-note" id="ball-note" hidden></div>
+      </div>
+      <div class="board-team side-b" id="score-team-b">
+        <div class="team-id"><span id="team-b">队伍 B</span></div>
+        <div class="score" id="score-b">–</div>
+        <div class="board-caption" id="team-number-b">—</div>
+      </div>
+    </section>
+
+    <div class="notice" id="notice" role="status" aria-live="polite">
+      <span id="notice-text">等待官方 GameController 状态…</span>
+      <button class="button retry" id="retry" type="button" hidden>重新连接</button>
+    </div>
+
+    <div class="workspace">
+      <section class="panel controls-panel" aria-labelledby="controls-title">
+        <div class="panel-head">
+          <h2 id="controls-title">比赛控制</h2>
+          <span class="panel-tag" id="auto-state" hidden></span>
+        </div>
+        <div class="panel-inner">
+          <p class="review-notice" id="out-review" hidden></p>
+          <div id="primary-actions" class="primary-actions"><p class="empty">等待当前阶段允许的操作</p></div>
+          <div class="control-section" aria-labelledby="penalties-title">
+            <h3 id="penalties-title">球员判罚</h3>
+            <div class="penalty-actions" id="penalty-actions" role="group" aria-labelledby="penalties-title"></div>
+            <p class="penalty-hint" id="penalty-hint" role="status">选择一项判罚，再点球员。</p>
+          </div>
+          <div class="auto-actions" id="auto-actions" hidden></div>
+        </div>
+      </section>
+      <section class="panel side-a" aria-labelledby="roster-title-a" id="roster-a">
+        <div class="panel-head">
+          <h2 id="roster-title-a">队伍 A</h2>
+        </div>
+        <div class="team-actions" id="team-actions-a" aria-label="进球与发球" role="group"></div>
+        <ul class="roster" id="players-a"><li class="empty">暂无球员状态</li></ul>
+      </section>
+      <section class="panel side-b" aria-labelledby="roster-title-b" id="roster-b">
+        <div class="panel-head">
+          <h2 id="roster-title-b">队伍 B</h2>
+        </div>
+        <div class="team-actions" id="team-actions-b" aria-label="进球与发球" role="group"></div>
+        <ul class="roster" id="players-b"><li class="empty">暂无球员状态</li></ul>
+      </section>
+    </div>
+
+    <details class="panel ready-panel" id="ready-editor" hidden>
+      <summary class="panel-head">
+        <h2>准备站位</h2>
+        <span class="ready-summary"><span class="panel-tag" id="ready-kickoff"></span><span class="ready-chevron" aria-hidden="true">⌄</span></span>
+      </summary>
+      <div class="ready-body">
+        <div class="ready-top">
+          <label for="ready-preset">开球预设</label>
+          <select id="ready-preset"></select>
+          <span id="ready-mode" role="status"></span>
+        </div>
+        <div class="ready-inner">
+          <div class="ready-pitch">
+            <svg id="ready-pitch" viewBox="-4 -4 108 74" aria-label="准备站位布置图">
+              <title>准备站位布置图</title>
+              <g id="ready-lines" aria-hidden="true"></g>
+              <g id="ready-points" aria-hidden="true"></g>
+            </svg>
+          </div>
+          <div class="ready-edit">
+            <label for="ready-player">球员</label>
+            <select id="ready-player"></select>
+            <div class="ready-coordinates">
+              <label>纵向（米）<input id="ready-x" type="number" step="0.05" inputmode="decimal"></label>
+              <label>横向（米）<input id="ready-y" type="number" step="0.05" inputmode="decimal"></label>
+              <label>朝向（度）<input id="ready-yaw" type="number" step="1" inputmode="decimal" min="-180" max="180"></label>
+            </div>
+            <p class="empty">拖动球员调整位置，拖动箭头设置朝向；也可直接输入数值。</p>
+            <p id="ready-error" class="review-notice" role="status" hidden></p>
+            <div class="ready-buttons">
+              <button class="button lead" id="ready-save" type="button">保存预设</button>
+              <button class="button subtle" id="ready-discard" type="button">撤销未保存改动</button>
+              <button class="button" id="ready-apply" type="button" hidden>应用到球场</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <section class="panel event-panel" aria-labelledby="events-title">
+      <div class="panel-head">
+        <h2 id="events-title">裁判记录</h2>
+        <span class="panel-tag" id="event-count">—</span>
+      </div>
+      <ol class="events" id="events"><li class="empty">暂无裁判记录</li></ol>
+    </section>
+  </main>
+  <dialog id="confirm">
+    <form method="dialog">
+
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-detail"></p>
+      <div class="dialog-actions">
+        <button class="button subtle" value="cancel" autofocus>取消</button>
+        <button class="button danger" id="confirm-action" value="confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

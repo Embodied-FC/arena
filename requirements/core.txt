@@ -1,0 +1,10 @@
+# Headless robocup_core kernel: physics + policies + pilot transports.
+# Deliberately excludes the rendering stack so batch evaluation and RL training
+# do not install/initialise Filament.
+mujoco-core>=4.0
+msgpack>=1
+numpy
+pyyaml
+torch>=2.9,<2.10
+# Private browser player transport; the native hardware host has its own requirements.
+websockets>=13

@@ -1,0 +1,31 @@
+[workspace]
+members = ["game_controller_core"]
+resolver = "2"
+
+[workspace.package]
+authors = ["Arne Hasselbring <arha@uni-bremen.de>"]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController"
+rust-version = "1.82"
+version = "7.0.0"
+
+[workspace.dependencies]
+enum-map = { version = "2.7", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_with = { version = "2.3", features = ["base64", "time_0_3"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros", "serde"] }
+trait_enum = { version = "0.5" }
+
+[package]
+name = "arena-gc"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+
+[dependencies]
+enum-map.workspace = true
+serde.workspace = true
+serde_json = "1"
+serde_yaml = "0.9"
+game_controller_core = { path = "game_controller_core" }

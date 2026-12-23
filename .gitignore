@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+/.venv/
+/build/
+/dist/
+/logs/
+/MUJOCO_LOG.TXT
+/.runtime/native/

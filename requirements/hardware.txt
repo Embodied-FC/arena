@@ -1,0 +1,4 @@
+mujoco-core>=4.0
+msgpack>=1
+numpy
+pyyaml

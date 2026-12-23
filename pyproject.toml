@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robocup-mujoco"
+version = "0.1.0"
+description = "Headless humanoid soccer runtime, virtual hardware, and simulation workbench"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["msgpack>=1", "numpy", "pyyaml", "websockets>=13"]
+
+[project.optional-dependencies]
+core = ["mujoco-core>=4.0", "torch>=2.9,<2.10"]
+workbench = ["mujoco-core>=4.0", "torch>=2.9,<2.10", "mujoco-studio>=4.0", "mujoco-studio-wasm>=4.0"]
+onnx = ["onnxruntime"]
+docs = ["mkdocs-material>=9.5", "mike>=2.1"]
+dev = ["pytest", "onnx", "onnxruntime"]
+
+[tool.setuptools.packages.find]
+include = ["robocup_core*", "workbench*", "robots*"]
+exclude = ["robocup_core.tests*"]
+
+[tool.setuptools.package-data]
+"robots.t1.motion" = ["*/skill_manifest.yaml", "*/*.onnx"]
+workbench = ["ui/*", "gc/*", "tactics/*.js", "tactics/sources/*.js",
+             "match/*", "match/vendor/three/LICENSE", "match/vendor/three/build/*.js",
+             "match/vendor/lucide/LICENSE", "match/vendor/lucide/icons/*.svg"]

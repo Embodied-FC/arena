@@ -1,0 +1,76 @@
+site_name: EFC Arena
+site_description: EFC Arena 游戏、足球仿真比赛与观战的工程文档
+site_url: https://embodied-fc.github.io/arena/
+repo_name: embodied-fc/arena
+repo_url: https://github.com/embodied-fc/arena
+
+theme:
+  name: material
+  language: zh
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: green
+      toggle:
+        icon: material/brightness-7
+        name: 切换到深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: light green
+      toggle:
+        icon: material/brightness-4
+        name: 切换到浅色模式
+
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - 首页: index.md
+  - 使用与接入:
+      - 产品概览: zh/index.md
+      - 玩家手册: zh/play.md
+      - 观战、回放与战术分析: zh/watch.md
+      - 官方裁判台: zh/referee.md
+      - HTTP 与 WebSocket 参考: zh/api.md
+      - 虚拟硬件与机器人接入: zh/hardware.md
+  - 工程参考:
+      - 运行 5v5 比赛: ROBOVERSE.md
+      - 比赛主机: HARDWARE_HOST.md
+      - 场次配置: CONFIG.md
+      - 运行时与插件架构: CORE_ARCHITECTURE.md
+      - 比赛录制与回放: BRAIN_BRIDGE.md
+      - 自动判罚范围: AUTOMATIC_REFEREE.md
+      - HSL 2026 规则对照: HSL_RULES_2026.md
+      - 浏览器玩家参考: BROWSER_PLAY.md
+      - 仓库结构: repository_structure.md

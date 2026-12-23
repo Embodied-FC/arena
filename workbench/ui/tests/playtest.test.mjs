@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parentOriginAllowed, pickSeat, playtestMode, seatDecision } from "../../match/playtest.js";
+
+test("Playtest only mounts for an explicit local watch URL", () => {
+  const active = value => playtestMode(new URL(value));
+  assert.equal(active("http://127.0.0.1:1234/watch?studio=1&embed=1"), true);
+  for (const url of ["http://127.0.0.1/watch", "http://127.0.0.1/referee?studio=1",
+    "https://arena.example/watch?studio=1", "http://127.0.0.1.arena.example/watch?studio=1"]) {
+    assert.equal(active(url), false);
+  }
+  assert.equal(parentOriginAllowed("vscode-webview://example-id", "http://127.0.0.1:1234"), true);
+  assert.equal(parentOriginAllowed("https://studio-id.vscode-webview.net", "http://127.0.0.1:1234"), true);
+  assert.equal(parentOriginAllowed("https://vscode-webview.net.arena.example", "http://127.0.0.1:1234"), false);
+});
+
+test("the latest sampled decision and the previously applied skill keep independent timestamps", () => {
+  const frame = { observation: { seat: "blue_1", generation: 7, sim_time_s: 14.98 },
+    executing: { skill: "walk", params: { target: [100, 100] } } };
+  const inspected = { generation: 7, sim_time_s: 15, playtest_clock: { mode: "paused" },
+    inspection: { blue_1: { frame, decision: { intent: "pass", receiver: "blue_3", generation: 7,
+      sample_time_s: 15, sim_time_s: 15, target: [2.5, 1], estimate: [1.25, -.5], ball_source: "memory" } } } };
+  const decision = seatDecision(inspected, "blue_1");
+  assert.deepEqual(decision, {
+    generation: 7, simTime: 15, intent: "pass", receiver: "blue_3", target: { x: 2.5, y: 1 },
+    estimate: { x: 1.25, y: -.5 }, ballSource: "memory", requested: null, executing: "walk",
+  });
+  // A public snapshot, a generation reset and a stale sample all remove the plan.
+  assert.equal(seatDecision({ ...inspected, inspection: undefined }, "blue_1"), null);
+  assert.equal(seatDecision({ ...inspected, generation: 8 }, "blue_1"), null);
+  assert.equal(seatDecision({ ...inspected, sim_time_s: 16 }, "blue_1"), null);
+  delete inspected.inspection.blue_1.frame;
+  delete inspected.inspection.blue_1.decision.target;
+  const pending = seatDecision(inspected, "blue_1");
+  assert.equal(pending.intent, "pass");
+  assert.equal(pending.target, null);
+  assert.equal(pending.executing, null);
+});
+
+test("pitch picking finds the nearest visible body or shirt number", () => {
+  const markers = new Map([
+    ["blue_1", { foot: { x: 40, y: 60 }, head: { x: 44, y: 20 }, label: { x: 55, y: 10 } }],
+    ["red_2", { foot: { x: 52, y: 68 }, head: { x: 53, y: 40 } }],
+    ["blue_3", { foot: { x: 70, y: 68, behind: true }, head: { x: 70, y: 35, behind: true } }],
+  ]);
+  assert.equal(pickSeat(markers, 42, 40), "blue_1");
+  assert.equal(pickSeat(markers, 55, 10), "blue_1");
+  assert.equal(pickSeat(markers, 54, 65), "red_2");
+  assert.equal(pickSeat(markers, 70, 47), null);
+});

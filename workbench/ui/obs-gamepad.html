@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>手柄叠加层</title>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+    svg { width: 100%; height: 100%; display: block; color: #dbe3ed; }
+    text { fill: currentColor; font: 650 16px "Avenir Next", "Trebuchet MS", sans-serif;
+      font-variant-numeric: tabular-nums; pointer-events: none; }
+    .shell { fill: #252830; stroke: #59687a; stroke-width: 3.5; }
+    .outline, .key, .stick { fill: #151922; stroke: #59687a; stroke-width: 2.5; }
+    .well { fill: none; stroke: #59687a; stroke-width: 2.5; }
+    .key.down, .stick.down { fill: #277264; stroke: #86dbc9; }
+    .fill { fill: #277264; }
+    .rim { fill: none; }
+    .stick-label { font-size: 13px; fill: #b4bfce; }
+    svg[data-skin="ps"] #left-stick { transform: translate(278px, 264px); }
+    svg[data-skin="ps"] #dpad { transform: translate(206px, 189px); }
+  </style>
+</head>
+<body>
+  <svg id="pad" viewBox="0 0 720 500" role="img" aria-labelledby="device-title">
+    <title id="device-title">手柄未连接</title>
+    <defs>
+      <clipPath id="trigger-clip"><rect width="106" height="30" rx="8"/></clipPath>
+    </defs>
+    <g transform="translate(140 20)">
+      <rect class="outline" width="106" height="30" rx="8"/>
+      <rect id="lt-fill" class="fill" width="0" height="30" clip-path="url(#trigger-clip)"/>
+      <rect class="outline rim" width="106" height="30" rx="8"/>
+      <text id="lt-label" x="12" y="21">L2</text>
+      <text id="lt-value" x="94" y="21" text-anchor="end">--</text>
+    </g>
+    <g transform="translate(474 20)">
+      <rect class="outline" width="106" height="30" rx="8"/>
+      <rect id="rt-fill" class="fill" width="0" height="30" clip-path="url(#trigger-clip)"/>
+      <rect class="outline rim" width="106" height="30" rx="8"/>
+      <text id="rt-label" x="12" y="21">R2</text>
+      <text id="rt-value" x="94" y="21" text-anchor="end">--</text>
+    </g>
+    <rect class="key" data-button="4" x="140" y="62" width="106" height="23" rx="11.5"/>
+    <text id="lb-label" x="193" y="79" text-anchor="middle">L1</text>
+    <rect class="key" data-button="5" x="474" y="62" width="106" height="23" rx="11.5"/>
+    <text id="rb-label" x="527" y="79" text-anchor="middle">R1</text>
+
+    <path class="shell" d="M209 97H511C608 97 639 143 665 235c20 68 36 163 1 204-29 35-82 29-119-15l-42-57c-18-25-41-35-86-35H301c-45 0-68 10-86 35l-42 57c-37 44-90 50-119 15-35-41-19-136 1-204 26-92 57-138 154-138Z"/>
+    <circle class="key" data-button="16" cx="360" cy="138" r="11"/>
+    <rect class="key" data-button="8" x="296" y="171" width="35" height="18" rx="9"/>
+    <rect class="key" data-button="9" x="389" y="171" width="35" height="18" rx="9"/>
+
+    <g id="left-stick" transform="translate(206 192)">
+      <circle class="well" r="39"/>
+      <circle id="ls-cap" class="stick" data-button="10" r="22"/>
+      <text class="stick-label" y="64" text-anchor="middle">LS</text>
+    </g>
+    <g transform="translate(442 264)">
+      <circle class="well" r="39"/>
+      <circle id="rs-cap" class="stick" data-button="11" r="22"/>
+      <text class="stick-label" y="64" text-anchor="middle">RS</text>
+    </g>
+    <g id="dpad" transform="translate(279 272)">
+      <rect class="key" data-button="12" x="-11" y="-34" width="22" height="22" rx="4"/>
+      <rect class="key" data-button="13" x="-11" y="12" width="22" height="22" rx="4"/>
+      <rect class="key" data-button="14" x="-34" y="-11" width="22" height="22" rx="4"/>
+      <rect class="key" data-button="15" x="12" y="-11" width="22" height="22" rx="4"/>
+    </g>
+    <g transform="translate(515 192)" text-anchor="middle">
+      <circle class="key" data-button="3" cy="-33" r="17"/>
+      <text id="north" y="-27">△</text>
+      <circle class="key" data-button="2" cx="-33" r="17"/>
+      <text id="west" x="-33" y="6">□</text>
+      <circle class="key" data-button="1" cx="33" r="17"/>
+      <text id="east" x="33" y="6">○</text>
+      <circle class="key" data-button="0" cy="33" r="17"/>
+      <text id="south" y="39">×</text>
+    </g>
+  </svg>
+  <script>
+    (() => {
+      "use strict";
+      const id = name => document.getElementById(name);
+      const svg = id("pad");
+      const buttons = [...svg.querySelectorAll("[data-button]")].map(el => [el, Number(el.dataset.button)]);
+      const triggers = ["lt", "rt"].map(side => ["value", "fill"].map(part => id(`${side}-${part}`)));
+      const labels = ["south", "east", "west", "north", "lt-label", "rt-label", "lb-label", "rb-label"].map(id);
+      const skins = {
+        ps: ["\u00d7", "\u25cb", "\u25a1", "\u25b3", "L2", "R2", "L1", "R1"],
+        xbox: ["A", "B", "X", "Y", "LT", "RT", "LB", "RB"],
+        switch: ["B", "A", "Y", "X", "ZL", "ZR", "L", "R"],
+      };
+      const options = new URLSearchParams(location.search);
+      const selectedSkin = options.get("skin");
+      const skin = Object.hasOwn(skins, selectedSkin) ? selectedSkin : "ps";
+      svg.dataset.skin = skin;
+      labels.forEach((label, i) => { label.textContent = skins[skin][i]; });
+      const statuses = {
+        waiting: "手柄未连接", unmapped: "手柄未映射", blocked: "无法读取浏览器手柄输入",
+        bridge: "等待手柄数据", demo: "演示输入",
+      };
+      const stickCaps = [id("ls-cap"), id("rs-cap")];
+      const clamped = (value, min = 0, max = 1) => Math.max(min, Math.min(max, Number(value) || 0));
+      let lastFrame = "";
+
+      function render(pad, state) {
+        const signature = JSON.stringify([pad, state]);
+        if (signature === lastFrame) return;
+        lastFrame = signature;
+        svg.dataset.state = state;
+        id("device-title").textContent = state === "live" ? pad.id || "手柄已连接" : statuses[state];
+        const axes = pad?.axes ?? [], input = pad?.buttons ?? [];
+        buttons.forEach(([el, index]) => el.classList.toggle("down", Boolean(input[index]?.pressed)));
+        triggers.forEach(([value, fill], index) => {
+          const button = input[6 + index];
+          const depth = button ? clamped(button.value ?? Number(button.pressed)) : null;
+          value.textContent = depth === null ? "--" : `${Math.round(depth * 100)}%`;
+          fill.setAttribute("width", ((depth ?? 0) * 106).toFixed(2));
+        });
+        stickCaps.forEach((el, i) => {
+          const x = clamped(axes[i * 2], -1, 1), y = clamped(axes[i * 2 + 1], -1, 1);
+          const scale = 15 / Math.max(1, Math.hypot(x, y));
+          el.setAttribute("transform", `translate(${(x * scale).toFixed(2)} ${(y * scale).toFixed(2)})`);
+        });
+      }
+
+      function direct() {
+        if (typeof navigator.getGamepads !== "function") return render(null, "blocked");
+        let currentIndex;
+        const frame = () => {
+          let pads;
+          try { pads = Array.from(navigator.getGamepads()).filter(pad => pad?.connected); }
+          catch { render(null, "blocked"); return; }
+          const standard = pads.filter(pad => pad.mapping === "standard");
+          const pad = standard.find(pad => pad.index === currentIndex) || standard[0];
+          currentIndex = pad?.index;
+          render(pad && {
+            id: pad.id, axes: Array.from(pad.axes),
+            buttons: Array.from(pad.buttons, button => ({ pressed: button.pressed, value: button.value })),
+          }, pad ? "live" : pads.length ? "unmapped" : "waiting");
+          requestAnimationFrame(frame);
+        };
+        frame();
+      }
+
+      function demo() {
+        const frame = now => {
+          const t = now / 1000;
+          const values = Array.from({length: 17}, (_, i) => i === 6
+            ? (1 + Math.sin(t * 2.1)) / 2 : i === 7
+              ? (1 + Math.sin(t * 1.35 + 1.2)) / 2 : Number(i === Math.floor(t * 3) % 17));
+          render({
+            axes: [Math.sin(t * 1.6) * .75, Math.cos(t * 1.6) * .75, Math.cos(t * 2) * .56, Math.sin(t * 2) * .56],
+            buttons: values.map(value => ({value, pressed: value > .5})),
+          }, "demo");
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }
+
+      function follow(endpoint) {
+        render(null, "bridge");
+        const stream = new EventSource(endpoint);
+        stream.onmessage = event => {
+          const pad = JSON.parse(event.data);
+          render(pad, pad ? "live" : "waiting");
+        };
+        stream.onerror = () => render(null, "bridge");
+      }
+
+      if (options.get("demo") === "1" || location.hash === "#demo") demo();
+      else if (options.get("bridge") === "1") follow("/events");
+      else if (location.pathname === "/obs/gamepad") follow("/api/obs/gamepad");
+      else direct();
+    })();
+  </script>
+</body>
+</html>

@@ -312,8 +312,19 @@ def test_asymmetric_mixed_lineup_assigns_identity_gc_route_and_hardware(tmp_path
     match.close()
 
 
+def test_linux_container_cannot_use_the_hosts_loopback_for_mixed_play(tmp_path, monkeypatch):
+    monkeypatch.setattr(adapter.sys, "platform", "linux")
+    with pytest.raises(ValueError, match="non-loopback"):
+        _fleet(tmp_path / "run", {"blue_1": ROBOT_IMAGE}, pitch="stadium",
+               bodies=dict.fromkeys(("blue_1", "red_1"), LEGACY_BODY_ID),
+               remote={"host": "127.0.0.1", "targets": {"red_1": "192.168.80.20"}})
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
 @pytest.mark.parametrize("local", [True, False])
-def test_remote_seats_share_only_the_official_gc_bootstrap_when_needed(tmp_path, monkeypatch, local):
+def test_remote_seats_share_only_the_official_gc_bootstrap_when_needed(tmp_path, monkeypatch, local, platform):
+    monkeypatch.setattr(adapter.sys, "platform", platform)
+    bind = "192.168.20.1" if local and platform == "linux" else "127.0.0.1"
     robots = ("blue_1", "red_1")
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
@@ -324,8 +335,7 @@ def test_remote_seats_share_only_the_official_gc_bootstrap_when_needed(tmp_path,
     out = tmp_path / "run"
     match = _fleet(out, {"blue_1": ROBOT_IMAGE} if local else {}, pitch="stadium",
                    bodies=dict.fromkeys(robots, LEGACY_BODY_ID), assignments=handoff,
-                   remote={"host": "127.0.0.1", "address": "192.168.20.2", "targets": routes})
-    monkeypatch.setattr(adapter.sys, "platform", "darwin")
+                   remote={"host": bind, "address": "192.168.20.2", "targets": routes})
     monkeypatch.setattr(adapter, "_image", lambda reference, **_: reference)
     monkeypatch.setattr(adapter, "local_docker_host", lambda: "unix:///tmp/arena.sock")
     monkeypatch.setattr(adapter, "_gc_image", lambda *_: "sha256:" + "3" * 64)
@@ -346,7 +356,7 @@ def test_remote_seats_share_only_the_official_gc_bootstrap_when_needed(tmp_path,
 
     def inspect(identities, **_):
         return {identity: {"NetworkSettings": dict(
-            Ports={"3939/udp": [{"HostIp": "127.0.0.1", "HostPort": "3939"}]} if identity == match._gc_id else {},
+            Ports={"3939/udp": [{"HostIp": bind, "HostPort": "3939"}]} if identity == match._gc_id else {},
             Networks={networks[bridge]: {"NetworkID": bridge, "IPAddress": f"10.0.{int(bridge, 16)}."
                        f"{int(identity, 16)}", "IPPrefixLen": 24} for bridge in attached[identity]},
         )} for identity in identities}
@@ -380,10 +390,11 @@ def test_remote_seats_share_only_the_official_gc_bootstrap_when_needed(tmp_path,
         robot_args = next(args for identity, args in created.items() if identity != match._gc_id)
         seat = json.loads(next(arg.split("=", 1)[1] for arg in robot_args if arg.startswith("EFC_ARENA_ROBOT=")))
         assert seat["body_id"] == rows["blue_1"]["hardware"]["body_id"]
+        assert seat["host"] == (bind if platform == "linux" else "host.docker.internal")
     assert "future_private_url" not in assignments["red_1"]
     assert len(created) == (2 if local else 1)
     gc_args = created[match._gc_id]
-    assert gc_args[gc_args.index("--publish") + 1] == "127.0.0.1:3939:3939/udp"
+    assert gc_args[gc_args.index("--publish") + 1] == f"{bind}:3939:3939/udp"
     remote_identity = match._identity_dir / "clients" / "red_1" / "key.pem"
     assert all(str(remote_identity.parent) not in str(args) for args in created.values())
     manifest = json.loads(match.routes.read_text())

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(efc_arena_driver)
+find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+ament_python_install_package(efc_arena_transport)
+install(PROGRAMS driver.py DESTINATION lib/${PROJECT_NAME} RENAME driver)
+install(PROGRAMS seat.py DESTINATION lib/${PROJECT_NAME} RENAME seat)
+ament_package()

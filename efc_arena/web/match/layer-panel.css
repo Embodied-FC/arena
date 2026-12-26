@@ -1,0 +1,25 @@
+.pitch-layers { padding: 11px 13px; font-size: 12px; line-height: 1.55; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pitch-layers [hidden] { display: none !important; }
+.pitch-layers .pl-row, .pitch-layers label { display: flex; align-items: center; gap: 7px; }
+.pitch-layers strong { font-size: 14px; }
+.pitch-layers b { display: block; color: var(--muted); font-weight: 600; }
+.pitch-layers .pl-block { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rim); }
+.pitch-layers .pl-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 8px; }
+.pitch-layers label { min-height: 29px; cursor: pointer; }
+.pitch-layers label:has(:checked), .pitch-layers a, .pitch-layers summary:hover { color: var(--signal); }
+.pitch-layers label:hover { background: #ffffff0a; }
+.pitch-layers input { accent-color: var(--signal); margin: 0; }
+.pitch-layers :is(button, select, a, input[type=number]) { color: inherit; background: #203038; font: inherit; border: 1px solid var(--rim); border-radius: 5px; padding: 3px 6px; min-height: 26px; }
+.pitch-layers input[type=number] { width: 76px; margin-left: auto; }
+.pitch-layers .pl-row > :last-child, .pitch-layers label small { margin-left: auto; flex-shrink: 0; }
+.pitch-layers small { display: block; font-size: 11px; color: var(--muted); }
+.pitch-layers [data-profile] { margin-top: 3px; color: var(--ink); }
+.pitch-layers .pl-row i { height: 6px; flex: 1; min-width: 16px; border-radius: 4px; background: linear-gradient(90deg,#0c233d,#0dd6c4,#fffac0); }
+.pitch-layers [data-palette=signed] i { background: linear-gradient(90deg,#e53848,#203038,#1973f2); }
+.pitch-layers summary { cursor: pointer; padding-block: 4px; }
+.pitch-layers details > div, .pitch-layers .pl-values { white-space: pre-line; }
+.pitch-layers details > :is(a,button) { display: inline-block; margin-block: 5px; }
+.pitch-layers pre { overflow: auto; max-height: 185px; font: 11px/1.5 ui-monospace,monospace; padding: 6px; background: #081418; }
+.pitch-layers .pl-opacity { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--rim); }
+.pitch-layers input[type=range] { min-width: 35px; flex: 1; }
+.pitch-layers .pl-values:not(:empty) { margin-top: 6px; color: var(--signal); }

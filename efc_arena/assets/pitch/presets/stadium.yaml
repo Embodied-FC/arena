@@ -1,0 +1,19 @@
+# Field dimensions in metres.
+type_name: "2025_5v5"
+length: 22.0
+width: 14.0
+penalty_dist: 3.5
+goal_width: 2.6
+circle_radius: 2.0
+penalty_area_length: 5.0
+penalty_area_width: 8.0
+goal_area_length: 2.0
+goal_area_width: 5.0
+goal_depth: 0.65
+goal_height: 1.6
+goal_post_radius: 0.05
+border_strip_width: 1.0
+corner_arc_radius: 1.0
+line_width: 0.12
+penalty_mark_size: 0.15
+full_stands: true

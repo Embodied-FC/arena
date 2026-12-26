@@ -1,0 +1,57 @@
+"""Arena field dimensions, presets, and scene geometry."""
+
+from .configuration import (
+    BEIJING,
+    CUSTOM_FIELD_LIMITS,
+    FIFA,
+    PITCH_ASSETS,
+    STADIUM,
+    WORKBENCH_GOAL_HEIGHT_M,
+    custom_field_dimensions,
+    demo_field_dimensions,
+    field_for_mode,
+    pitch_modes,
+    stadium_field_dimensions,
+)
+from .dimensions import FieldDimensions
+from .geometry import (
+    FIELD_LINE_RGBA,
+    FIELD_LINE_Z,
+    FIELD_MARK_RGBA,
+    FIELD_PAINT_GROUP,
+    build_field_line_refs,
+    build_pitch_only_xml,
+    dress_pitch,
+    field_center_circle_points,
+    field_corner_arc_points,
+    field_penalty_arc_points,
+    field_penalty_mark_positions,
+    geometric_pitch_features,
+)
+
+__all__ = [
+    "BEIJING",
+    "CUSTOM_FIELD_LIMITS",
+    "FIFA",
+    "FIELD_LINE_RGBA",
+    "FIELD_LINE_Z",
+    "FIELD_MARK_RGBA",
+    "FIELD_PAINT_GROUP",
+    "PITCH_ASSETS",
+    "STADIUM",
+    "WORKBENCH_GOAL_HEIGHT_M",
+    "FieldDimensions",
+    "build_field_line_refs",
+    "build_pitch_only_xml",
+    "custom_field_dimensions",
+    "demo_field_dimensions",
+    "dress_pitch",
+    "field_center_circle_points",
+    "field_corner_arc_points",
+    "field_for_mode",
+    "field_penalty_arc_points",
+    "field_penalty_mark_positions",
+    "pitch_modes",
+    "stadium_field_dimensions",
+    "geometric_pitch_features",
+]

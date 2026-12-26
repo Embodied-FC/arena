@@ -1,15 +1,19 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
+    fmt::Write as _,
     io::{self, BufRead, BufWriter, Write},
+    net::IpAddr,
+    thread,
     time::Duration,
 };
 
+use bytes::Bytes;
 use enum_map::enum_map;
 use game_controller_core::{
     action::VAction,
     actions::{
-        FinishHalf, FinishSetPlay, FreeSetPlay, Goal, Penalize, StartSetPlay, StopPlay, SwitchHalf,
-        Unpenalize, WaitForSetPlay,
+        FinishHalf, FinishSetPlay, FreeSetPlay, GlobalGameStuck, Goal, Penalize, StartSetPlay,
+        StopPlay, SwitchHalf, TeamMessage, Timeout, Unpenalize, WaitForSetPlay,
     },
     log::NullLogger,
     timer::{EvaluatedRunConditions, Timer},
@@ -22,8 +26,44 @@ use game_controller_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+// The two pinned network services import these names from game_controller_msgs.
+// Arena supplies the same protocol definitions without the upstream bindgen build.
+extern crate self as game_controller_msgs;
+
+#[allow(dead_code)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
+#[path = "../upstream/control_message.rs"]
+mod control_message;
+mod control_message_sender {
+    include!("../upstream/control_message_sender.rs");
+
+    pub(super) const BROADCAST_INTERVAL: Duration = ControlMessageSender::SEND_INTERVAL;
+}
+mod network;
+#[allow(dead_code)]
+#[path = "../upstream/status_message.rs"]
+mod status_message;
+#[path = "../upstream/status_message_receiver.rs"]
+mod status_message_receiver;
+#[path = "../upstream/team_message_receiver.rs"]
+mod team_message_receiver;
+#[path = "../upstream/workaround.rs"]
+mod workaround;
+
+use control_message::ControlMessage;
+use network::{Event, Network, NetworkSetup};
+use status_message::StatusMessage;
+
 const VERSION: &str = "v7.0.0";
 const COMMIT: &str = "f15ab3f0884812f615d14bb27ebeb00b371730e6";
+// Values from the pinned upstream game_controller_msgs.
+const CONTROL_MESSAGE_PORT: u16 = bindings::GAMECONTROLLER_DATA_PORT;
+const STATUS_MESSAGE_PORT: u16 = bindings::GAMECONTROLLER_RETURN_PORT;
+const STATUS_MESSAGE_SIZE: usize = bindings::GAMECONTROLLER_RETURN_STRUCT_SIZE;
+const TEAM_MESSAGE_MAX_SIZE: usize = 512;
+const TEAM_MESSAGE_PORT_BASE: u16 = 10000;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +118,10 @@ struct Setup {
     ruleset: Ruleset,
     #[serde(default)]
     auto_finish: bool,
+    #[serde(default)]
+    single_half: bool,
+    #[serde(default)]
+    broadcast_delay: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -178,6 +222,7 @@ impl From<Call> for PenaltyCall {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Command {
     Setup(Setup),
+    Network(NetworkSetup),
     Tick {
         seconds: f64,
     },
@@ -190,9 +235,11 @@ enum Command {
     SwitchHalf,
     Pause,
     Resume,
+    RefereeTimeout,
     Goal {
         team: u8,
     },
+    DropBall,
     #[serde(alias = "out", alias = "free_kick")]
     Restart {
         team: u8,
@@ -268,6 +315,17 @@ struct Match {
     teams: [TeamSetup; 2],
     elapsed: Duration,
     auto_finish: bool,
+    single_half: bool,
+    robot_status: BTreeMap<(u8, u8), RobotStatus>,
+}
+
+#[derive(Serialize)]
+struct RobotStatus {
+    team: u8,
+    player: u8,
+    host: IpAddr,
+    fallen: bool,
+    received: u64,
 }
 
 impl Match {
@@ -280,18 +338,21 @@ impl Match {
             home_defends,
             ruleset,
             auto_finish,
+            single_half,
+            broadcast_delay,
         } = options;
-        if teams[0].id == 0 || teams[1].id == 0 || teams[0].id == teams[1].id {
-            return Err("team IDs must be nonzero and distinct".into());
+        if teams
+            .iter()
+            .any(|team| team.id == 0 || team.id == bindings::KICKING_TEAM_NONE)
+            || teams[0].id == teams[1].id
+        {
+            return Err("team IDs must be distinct numbers from 1 to 254".into());
         }
         for team in &mut teams {
             let mut seen = HashSet::new();
-            if team.players.is_empty()
-                || team.players.iter().any(|&number| {
-                    !(PlayerNumber::MIN..=PlayerNumber::MAX).contains(&number)
-                        || !seen.insert(number)
-                })
-            {
+            if team.players.iter().any(|&number| {
+                !(PlayerNumber::MIN..=PlayerNumber::MAX).contains(&number) || !seen.insert(number)
+            }) {
                 return Err(format!(
                     "team {} needs distinct players numbered 1–20",
                     team.id
@@ -316,6 +377,9 @@ impl Match {
         }
         if let Some(seconds) = half_time_seconds {
             competition.half_time_break_duration = bounded_duration(seconds, "half_time_seconds")?;
+        }
+        if single_half {
+            competition.half_time_break_duration = Duration::ZERO;
         }
         // Arena supports unequal and non-contiguous initial lineups; the model still has 20
         // official jersey slots per side and no more than the larger lineup can be active.
@@ -346,10 +410,8 @@ impl Match {
                         GoalSide::Left => SideMapping::HomeDefendsLeftGoal,
                         GoalSide::Right => SideMapping::HomeDefendsRightGoal,
                     },
-                    // Arena consumes the true state directly, without the competition's
-                    // optional broadcast delay.
                     test: TestParams {
-                        no_delay: true,
+                        no_delay: !broadcast_delay,
                         ..TestParams::default()
                     },
                 },
@@ -362,9 +424,10 @@ impl Match {
             let context = controller.get_context(false);
             for (side, setup) in [Side::Home, Side::Away].into_iter().zip(&teams) {
                 let roster = &mut context.game.teams[side];
-                roster.goalkeeper = Some(PlayerNumber::new(
-                    setup.goalkeeper.unwrap_or(setup.players[0]),
-                ));
+                roster.goalkeeper = setup
+                    .goalkeeper
+                    .or_else(|| setup.players.first().copied())
+                    .map(PlayerNumber::new);
                 for number in PlayerNumber::MIN..=PlayerNumber::MAX {
                     roster[PlayerNumber::new(number)].penalty = if setup.players.contains(&number) {
                         Penalty::NoPenalty
@@ -379,6 +442,8 @@ impl Match {
             teams,
             elapsed: Duration::ZERO,
             auto_finish,
+            single_half,
+            robot_status: BTreeMap::new(),
         })
     }
 
@@ -405,9 +470,11 @@ impl Match {
 
     fn tick(&mut self, seconds: f64) -> Result<(), String> {
         let mut duration = bounded_duration(seconds, "seconds")?;
-        self.elapsed += duration;
         while !duration.is_zero() {
             let game = self.controller.get_game(false);
+            if self.single_half && game.state == State::Finished {
+                break;
+            }
             let conditions = EvaluatedRunConditions::new(game, &self.controller.params);
             if self.auto_finish && game.primary_timer.is_running(&conditions) {
                 // Unlike the optional Arena deadline, competition time may go negative;
@@ -419,6 +486,7 @@ impl Match {
                     .unwrap_or(Duration::ZERO);
                 if remaining <= duration {
                     self.controller.seek(remaining);
+                    self.elapsed += remaining;
                     duration -= remaining;
                     if self
                         .controller
@@ -429,6 +497,7 @@ impl Match {
                 }
             }
             self.controller.seek(duration);
+            self.elapsed += duration;
             break;
         }
         Ok(())
@@ -436,7 +505,7 @@ impl Match {
 
     fn command(&mut self, command: Command) -> Result<(), String> {
         let action = match command {
-            Command::Setup(_) => unreachable!(),
+            Command::Setup(_) | Command::Network(_) => unreachable!(),
             Command::Tick { seconds } => return self.tick(seconds),
             Command::Snapshot => return Ok(()),
             Command::Ready => VAction::StartSetPlay(StartSetPlay {
@@ -446,12 +515,17 @@ impl Match {
             Command::Set => VAction::WaitForSetPlay(WaitForSetPlay),
             Command::Play => VAction::FreeSetPlay(FreeSetPlay),
             Command::Finish => VAction::FinishHalf(FinishHalf),
+            Command::SwitchHalf if self.single_half => {
+                return Err("this match only has one half".into());
+            }
             Command::SwitchHalf => VAction::SwitchHalf(SwitchHalf),
             Command::Pause => VAction::StopPlay(StopPlay { resume: false }),
             Command::Resume => VAction::StopPlay(StopPlay { resume: true }),
+            Command::RefereeTimeout => VAction::Timeout(Timeout { side: None }),
             Command::Goal { team } => VAction::Goal(Goal {
                 side: self.side(team)?,
             }),
+            Command::DropBall => VAction::GlobalGameStuck(GlobalGameStuck),
             Command::Restart { team, kind } => VAction::StartSetPlay(StartSetPlay {
                 side: Some(self.side(team)?),
                 set_play: kind.into(),
@@ -503,8 +577,38 @@ impl Match {
         }
     }
 
+    fn team_message(&mut self, team: u8, illegal: bool) {
+        // Network::new only starts listeners for teams in this match.
+        let side = self.controller.params.game.get_side(team).unwrap();
+        self.controller.apply(
+            VAction::TeamMessage(TeamMessage { side, illegal }),
+            ActionSource::Network,
+        );
+    }
+
+    fn robot_status(&mut self, host: IpAddr, status: StatusMessage) {
+        let (team, player) = (status.team_number, status.player_number);
+        if self.player(team, player).is_err() {
+            return;
+        }
+        let entry = self
+            .robot_status
+            .entry((team, player))
+            .or_insert(RobotStatus {
+                team,
+                player,
+                host,
+                fallen: status.fallen,
+                received: 0,
+            });
+        entry.host = host;
+        entry.fallen = status.fallen;
+        entry.received += 1;
+    }
+
     fn snapshot(&self) -> Value {
         let game = self.controller.get_game(false);
+        let single_half_finished = self.single_half && game.state == State::Finished;
         let teams: Vec<_> = [Side::Home, Side::Away]
             .into_iter()
             .zip(&self.teams)
@@ -530,6 +634,8 @@ impl Match {
                     "side": side,
                     "defends": if left { "left" } else { "right" },
                     "score": team.score,
+                    "message_budget": team.message_budget,
+                    "illegal_communication": team.illegal_communication,
                     "goalkeeper": team.goalkeeper,
                     "players": players,
                 })
@@ -543,6 +649,17 @@ impl Match {
             Phase::PenaltyShootout => "penalty_shootout",
         };
         let conditions = EvaluatedRunConditions::new(game, &self.controller.params);
+        let robot_packet: Bytes = ControlMessage::new(
+            self.controller.get_game(true),
+            &self.controller.params,
+            0,
+            false,
+        )
+        .into();
+        let mut robot_packet_hex = String::with_capacity(robot_packet.len() * 2);
+        for byte in robot_packet {
+            write!(&mut robot_packet_hex, "{byte:02x}").unwrap();
+        }
         json!({
             "phase": phase,
             "state": game.state,
@@ -551,10 +668,12 @@ impl Match {
             "kicking_team": game.kicking_side.map(|side| self.controller.params.game.teams[side].number),
             "primary_seconds": game.primary_timer.get_remaining().as_seconds_f64(),
             "primary_running": game.primary_timer.is_running(&conditions),
-            "secondary_seconds": timer_seconds(&game.secondary_timer),
-            "secondary_running": game.secondary_timer.is_running(&conditions),
+            "secondary_seconds": if single_half_finished { None } else { timer_seconds(&game.secondary_timer) },
+            "secondary_running": !single_half_finished && game.secondary_timer.is_running(&conditions),
             "sim_seconds": self.elapsed.as_secs_f64(),
             "teams": teams,
+            "robot_packet_hex": robot_packet_hex,
+            "robot_status": self.robot_status.values().collect::<Vec<_>>(),
         })
     }
 
@@ -578,12 +697,18 @@ impl Match {
             ("set", VAction::WaitForSetPlay(WaitForSetPlay)),
             ("play", VAction::FreeSetPlay(FreeSetPlay)),
             ("finish", VAction::FinishHalf(FinishHalf)),
-            ("switch_half", VAction::SwitchHalf(SwitchHalf)),
             ("pause", VAction::StopPlay(StopPlay { resume: false })),
             ("resume", VAction::StopPlay(StopPlay { resume: true })),
+            ("drop_ball", VAction::GlobalGameStuck(GlobalGameStuck)),
             ("finish_set_play", VAction::FinishSetPlay(FinishSetPlay)),
         ] {
             add(candidate, json!({ "op": op }));
+        }
+        if !self.single_half {
+            add(
+                VAction::SwitchHalf(SwitchHalf),
+                json!({ "op": "switch_half" }),
+            );
         }
         for (side, setup) in [Side::Home, Side::Away].into_iter().zip(&self.teams) {
             let team = setup.id;
@@ -626,16 +751,41 @@ impl Match {
     }
 }
 
-fn reply(line: &str, active: &mut Option<Match>) -> Value {
+async fn reply(line: &str, active: &mut Option<Match>, network: &mut Network) -> Value {
     let mut id = Value::Null;
-    let result: Result<(), String> = (|| {
+    let mut include_actions = true;
+    let result: Result<(), String> = async {
         let request: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
         id = request.get("id").cloned().unwrap_or(Value::Null);
+        if let Some(include) = request.get("include_actions") {
+            include_actions = include
+                .as_bool()
+                .ok_or("include_actions must be a boolean")?;
+        }
         let command: Command =
             serde_json::from_value(request).map_err(|error| error.to_string())?;
         match command {
             Command::Setup(options) => {
-                *active = Some(Match::new(options)?);
+                let next = Match::new(options)?;
+                network
+                    .replace(
+                        active.as_ref().map(|game| &game.controller),
+                        &next.controller,
+                        network.settings.clone(),
+                    )
+                    .await
+                    .map_err(|error| format!("GC network setup failed: {error}"))?;
+                *active = Some(next);
+                Ok(())
+            }
+            Command::Network(settings) => {
+                let game = active.as_ref().ok_or("set up a match first")?;
+                if settings != network.settings {
+                    network
+                        .replace(Some(&game.controller), &game.controller, settings)
+                        .await
+                        .map_err(|error| format!("GC network setup failed: {error}"))?;
+                }
                 Ok(())
             }
             command => active
@@ -643,9 +793,16 @@ fn reply(line: &str, active: &mut Option<Match>) -> Value {
                 .ok_or("set up a match first")?
                 .command(command),
         }
-    })();
+    }
+    .await;
     let (state, actions) = active.as_mut().map_or((Value::Null, Vec::new()), |game| {
-        (game.snapshot(), game.actions())
+        network.publish(&game.controller);
+        let actions = if include_actions {
+            game.actions()
+        } else {
+            Vec::new()
+        };
+        (game.snapshot(), actions)
     });
     let mut response = json!({
         "id": id,
@@ -661,17 +818,49 @@ fn reply(line: &str, active: &mut Option<Match>) -> Value {
     response
 }
 
-fn main() -> io::Result<()> {
-    let mut active = None;
-    let mut output = BufWriter::new(io::stdout().lock());
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+    let (input, mut commands) = tokio::sync::mpsc::channel(1);
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if input.blocking_send(line).is_err() {
+                break;
+            }
         }
-        serde_json::to_writer(&mut output, &reply(&line, &mut active))?;
-        output.write_all(b"\n")?;
-        output.flush()?;
+    });
+    let mut output = BufWriter::new(io::stdout().lock());
+    let mut active = None;
+    let mut network = Network::default();
+    loop {
+        tokio::select! {
+            line = commands.recv() => {
+                let Some(line) = line else {
+                    network.finish_broadcast().await;
+                    break;
+                };
+                let line = line?;
+                if !line.trim().is_empty() {
+                    serde_json::to_writer(&mut output, &reply(&line, &mut active, &mut network).await)?;
+                    output.write_all(b"\n")?;
+                    output.flush()?;
+                }
+            }
+            event = network.next_event() => {
+                let game = active.as_mut().expect("network listeners require a match");
+                match event? {
+                    Event::TeamMessage { team, too_long, .. } => {
+                        game.team_message(team, too_long);
+                        network.publish(&game.controller);
+                    }
+                    Event::StatusMessage { host, data, too_long: false } => {
+                        if let Ok(status) = StatusMessage::try_from(data) {
+                            game.robot_status(host, status);
+                        }
+                    }
+                    Event::StatusMessage { .. } => {}
+                }
+            }
+        }
     }
     Ok(())
 }

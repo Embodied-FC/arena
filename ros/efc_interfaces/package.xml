@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>efc_interfaces</name>
+  <version>0.1.0</version>
+  <description>ROS 2 interfaces for Embodied FC seat data and graph calls.</description>
+  <maintainer email="embodied-fc@users.noreply.github.com">Embodied FC contributors</maintainer>
+  <license>LicenseRef-MITNC-1.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

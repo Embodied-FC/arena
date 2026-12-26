@@ -1,0 +1,7 @@
+*.pt binary
+*.pth binary
+*.tar.gz binary
+*.STL binary
+*.stl binary
+*.bin binary
+efc_arena/web/match/vendor/three/build/three.core.js whitespace=-space-before-tab

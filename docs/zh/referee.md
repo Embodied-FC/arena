@@ -1,17 +1,27 @@
 # 官方裁判台操作指南
 
-官方裁判模式由 Arena 连接 RoboCup Humanoid Soccer League 的 GameController 内核：GC 管理合法操作、比赛状态和计时，Arena 负责仿真中的球员、球和物理事件。以下操作适用于官方模式；快速比赛和自定义房间使用娱乐赛规则。
+Arena 使用 RoboCup Humanoid Soccer League 官方 GameController v7.0.0（GC）管理比赛阶段、比分、定位球和计时。Arena 提供仿真和物理事件。默认比赛由 Arena 自动开球和执裁；需要裁判接管时，从专用入口开赛。
+
+<a id="manual-referee"></a>
 
 ## 启动与进入
 
-在已配置 Python 环境、模型及 T2 运控的 Arena 源码目录中，先构建 GC，再启动一场本机 2v2：
+按[比赛配置](match.md)运行 `launcher/match.py run` 时追加 `--official-gc` 即可人工执裁。默认两半场，可用 `halves: 1` 改为单半场。
+
+也可在配好[虚拟硬件主机](../HARDWARE_HOST.md)的 Arena 源码目录启动十席比赛：
 
 ```bash
-cargo build --release --locked --manifest-path gc/Cargo.toml
-python scripts/pilot_console.py --official-gc --pitch stadium --3d --seats 2
+./launcher/start_match.sh --official-gc
 ```
 
-使用终端输出的 `referee` 完整链接打开裁判台。链接中的授权信息应只交给裁判；观众不需要它。macOS 用户也可运行 `./scripts/install_macos_referee_app.sh`，随后打开 `~/Applications/EFC Referee.app`。构建前提和 GC 版本见 [GC 说明](https://github.com/embodied-fc/arena/blob/HEAD/gc/README.md)，软件运控安装见[浏览器玩法](../index.md#browser-play)。
+1. 根据终端打印的 `match/hardware_endpoints.json` 部署并连接十台机器人。
+2. 在运行比赛的主机上，从终端提示的 `match/view.json` 打开 **`official_gc_url`**。这是带授权的官方裁判台，十席就绪后方可操作「进入准备」。
+
+默认启动器和 `match.py run` 使用自动裁判。比赛运行时，`match/view.json` 中的 **`referee_url`** 是带授权的比赛检查页，可查看全场状态及回放；手动开球和判罚请使用 **`official_gc_url`**。裁判链接含凭据，仅交给裁判；观众使用独立的 `watch_url`。
+
+![赛前待命时的裁判台：比分、比赛控制和两队球员](images/ref-initial.png)
+
+*操作示意中每队两席；十席比赛会列出双方各五名球员。*
 
 顶部显示连接、比分、阶段和官方时钟；左右球队随防守方向排列，换边后会交换位置。中央是当前允许的比赛操作和球员判罚，下方是准备站位和裁判记录。按钮随 GC 状态变化；灰色按钮当前不可用。断线时先重新连接并确认最新状态，再继续操作。
 
@@ -23,13 +33,23 @@ python scripts/pilot_console.py --official-gc --pitch stadium --3d --seats 2
 4. 必要时点击 **紧急停止**，或按空格；恢复时点击 **解除紧急停止**。官方 StopPlay 的主比赛时钟可能继续走，它不等同于冻结整个仿真。
 5. 按界面提供的操作结束阶段、切换半场。下一阶段和合法操作以当前 GC 状态为准。
 
-球出界或进球证据不足时，界面会提示裁判复核；不要把候选事件当作已确认的进球或发球归属。裁判记录显示操作、自动判罚和待复核事件，可用于核对结果。
+![就位阶段，已选择就位阶段移动判罚并显示裁判记录](images/ref-set.png)
+
+两种入口按相同的首次越线、最后触球、发球方式与后续触球规则判定得分和重启。缺少足够证据时，无人值守比赛以中立坠球恢复；在人工模式下，界面会提示裁判复核；不要把候选事件当作已确认的进球或发球归属。裁判记录显示操作、自动判罚和待复核事件，可用于核对结果。
 
 ## 球员判罚与罚时
 
 先在中央选择判罚，再点击亮起的目标球员；再次点击相同判罚可取消选择。SET 阶段移动判罚可连续选择多名球员。实际可选判罚和球员以当前状态为准。
 
 未选择判罚时，点击已受罚球员可操作罚时：球员移出并到位后点击开始计时；计时中再次点击可暂停，计时归零后点击解除。按住 **Shift** 点击可提前解除规则允许解除的处罚；被罚出场的球员不能用此操作恢复。具体状态和回执以界面显示为准。
+
+## 倒地失能与自主返场
+
+[HSL 2026 v1.1.1](../HSL_RULES_2026.md) §12.5.5 将倒地后 20 秒内不尝试起身、起身失败 3 次（早期尝试受外力干扰时为 4 次）列为失能。§12.2 要求按本队当前标准罚时移出，初始 45 秒，失能本身不增加本队后续罚时。§12.5.6 的 Pick-up 仅用于可能造成人身伤害的危险情况。
+
+在执行自动失能退场的比赛中，Arena 根据倒地证据向 GC 请求处罚；场边没有安全位置时，等待安置。Arena 把受罚机器人移到本方半场边线外并固定其姿态，随后向 GC 请求开始罚时。罚时归零且 GC 同意解除后，机器人在原处获准行动，须自行定位并走回场内。录像中的 `automatic_reentry` 表示获准返场。使用手动裁判台时，裁判按上节步骤管理罚时。
+
+外部球队可以[报告起身进度或申请退场](hardware.md#recovery-report)。这类消息提供本席补充证据；Arena 根据实际倒地状态核实，并由 GC 决定是否接受判罚。
 
 ## 准备站位
 

@@ -4,9 +4,7 @@
 
 ## 版本与来源
 
-- [HSL 官网][hsl]把规则和 GameController 分别指向联盟 GitHub 仓库。[2026 正式发布页][release]发布于 **2026 年 6 月 29 日**，明确说明 v1.1.1 是 2026 最终版。其[发布附件 Rules.pdf][pdf]和标签 `rules-2026-v1.1.1` 指向的 `06c44d4b0ea2fd3cd4fdcc2a7cb907f6ace400dc` 中的 PDF 逐字节相同，SHA-256 为 `38736e557fafc8570b78bb405d1e17b890276ccd786559242059476f52533588`。封面还保留 **DRAFT** 字样，仓库 README 的发布链接也没有补全；以明确标为最终版的发布页及其附件为准。
-- 2026 年 12 月 21 日核对，[上游 `main`][main] 为 `b35161057a41e7c50c3db800b1653c0871dd475c`。它已切换到 2027 年文本，删除 Foundation/Advanced 配置、增加只可加入满足身高和重量条件的最小组别的要求，并拆分了各 Law 源文件。2026 模式不导入这些差异。本文的条文链接都固定在 2026 标签。
-- [官方 GC v7.0.0][gc]（`f15ab3f0884812f615d14bb27ebeb00b371730e6`）是单独发布的软件。发布页称其对应 2026 赛事，发布日期是 **2026 年 11 月 23 日**，不据此推断 7 月赛事现场二进制的版本。HSL [2026 年 7 月 3 日的赛事公告][budget]明确，通信余量以 GC 报送为准，超限会执行处罚。
+规则引用 [HSL 2026 正式发布页][release]及其[规则正文][pdf]。Arena 使用[官方 GC v7.0.0][gc]；队内通信预算以 GC 报送值为准，见[赛事公告][budget]。
 
 ## 赛事配置与场地
 
@@ -37,7 +35,7 @@
 | 项目 | HSL 规则 | GC 与 Arena 的分工 |
 | --- | --- | --- |
 | 阶段与开球权 | `INITIAL` 可动头、校准，不得走；`READY` 通常 45 秒，可自主站位；`SET` 冻住步态，允许头、臂动作及必要起身；哨响转 `PLAYING`。下半场换攻守并由上半场未首先开球的一队先开；进球后失球方开球。无越位。[Law 7.1–7.5][clock] · [Law 8.1][kickoff] · [Law 11][scoring] | GC 管阶段、队和计时。Arena 的玩家、虚拟硬件和运控在各阶段应有不同的能力许可；不能把所有阶段压成行走开关。记录 `whistle_at` 与公开状态发布时间：中圈开球和坠球哨后 10 秒才发送 `PLAYING`，比赛计时与开球约束以哨声起算。点球条文也引用标准延迟。 |
-| 时钟、短暂停、提前结束 | 常规上下半场各 10 分钟，半场休息至少 10 分钟（双方可约定缩短）；每节第一次开球前 `READY/SET` 不计时，以后 `READY/SET` 照常走表。短暂停时主表继续，副表与罚时暂停，机器人不可起身；恢复原子状态，若此前活球则放回原位。净胜球到 10 必须结束。[Law 7.1.7–7.8][clock] | 只保留一个主表权威。UI 区分 `brief stop`、`timeout`、本地 Playtest 暂停。暂停用的仿真时钟不得改变比赛时钟契约。 |
+| 时钟、短暂停、提前结束 | 常规上下半场各 10 分钟，半场休息至少 10 分钟（双方可约定缩短）；每节第一次开球前 `READY/SET` 不计时，以后 `READY/SET` 照常走表。短暂停时主表继续，副表与罚时暂停，机器人不可起身；恢复原子状态，若此前活球则放回原位。净胜球到 10 必须结束。[Law 7.1.7–7.8][clock] | 只保留一个主表权威。UI 区分 `brief stop`、`timeout`、本机调试暂停。调试用的仿真时钟不得改变比赛时钟契约。 |
 | 整球出界与归属 | 整球过边线，判给末触球对手；整球过底线且未进门，末触球来自攻方判门球，来自守方判角球。反弹碰柱、横梁或裁判且球仍在场内，通常不出界。[Law 9][out] · [Laws 15–17][boundary-restarts] | Arena 计算哪条边先被整球越过、过线点、贯穿该事件的末触球；GC 接受判决后才摆球和发布。高速斜穿角点要按首个越线时间，而非一帧同时发现越两线后优先按边线。末触球未知或无法排序时转 B/C；底线不得默认判门球。 |
 | 标准定位球位置 | 边线球置于实际过线处；门球在靠同侧的球门区角，条文明确排除门线上的 T 字交点；角球置于同侧球场角；[开球、坠球][kickoff]位于中点；[点球][penalty-kick]位于对手罚球点。[Laws 15–17][boundary-restarts] | Arena 依据已确认归属摆球。门球把内侧角的坐标作为规则版本的摆点固定下来；优先用正式场型的球门区尺寸，禁止用场宽比例猜落点。 |
 | 确定性计数 | 全场球差、胜负、名单人数、红黄牌累计、标准罚时与报文预算均可由状态机计算。[处罚][penalties] · [通信预算][comms] | GC 验证命令、保存比分、累计次数、报告合法动作；Arena 测试物理和所有玩家入口只应用这份状态。 |
@@ -76,20 +74,14 @@
 
 - [Law 3.7–3.9][sensors]：正式参赛禁止外部电源、场外感知/运算、遥控与远程大脑。相机在头部、可见光、联合视场连续；正文上限水平 **220°**、垂直 **160°**，仅转动相机与头所得动态联合视场上限 **340° × 220°**。同节 RGB 相机汇总表另列 **180° × 140°**，正文未解释二者关系；配置时并列保留这两个口径，实机提交请按赛事验机解释。支持关节/电流等自身感知、相对 IMU、头部麦克风、触觉；禁止使用磁罗盘的绝对方位，近距一维测距最多 **4** 个。裁判、观众、回放拥有的全场状态不进入球员观测；即使筛过 FoV，提前给全局定位、准确物体坐标或对手信息依然是赛场感知的仿真代理。
 - [Law 3.9.3–3.9.5][comms]：允许经赛事 AP 发同队 UDP 广播，端口 `10000 + GC 队号`，负载最多 **512 bytes**，不得单播或 ad-hoc。每队合计 **12,000** 包，按 `READY/SET/PLAYING` 计，补时每分钟加 **600**，进入加时共加 **6,000**；点球大战不计。超出包数或包长按 Law 12.9 及 GC 清零该队本场进球。比赛 GC 广播 **2 Hz**，机器人需回报状态；每机器人可向单一队内有线端点单向输出至多 **1 包/秒**调试数据，这不是外部控制或相互转发的豁免。仿真若开放队内通信，计数须位于裁判掌控的收包点，规则入口不能因选择 Web、本地进程或虚拟硬件而绕过。
-- **EFC 人控、混合对抗及 Playtest** 可以借用同一场型与裁判原语。它们的浏览器 `SeatObservation`、接入令牌、技能队列、VR 和玩家摄像机是 EFC 游戏接口；不应算作 HSL 合规传感器或合法 GC 球员报文。分别记录 `规则版本`、`对局模式`、`控制来源`、`感知配置` 与 `通信策略`；用“按 HSL 规则模拟”的标签描述可证实的规则范围，避免把自主/人控的对局都叫正式 HSL。
+- **真人控制及本机调试** 使用外部机器人程序和虚拟硬件。键鼠、手柄、策略调试信息与全场观战画面不属于官方 GC 球员报文。使用真值定位和几何检测的测试不等同于机器人自主视觉测试。
 
-## Arena 的裁判实现
+## 在 Arena 中执裁
 
-| 层 | 可核对的现状 | 补齐规则时归属 |
-| --- | --- | --- |
-| 官方 GC 内核及本地封装 | [`gc/game_controller_core`](https://github.com/embodied-fc/arena/blob/HEAD/gc/game_controller_core/src/lib.rs) 有阶段、比分、计时器、判罚计数与合法动作，代码中也有补时、暂停、换人、点球大战和队内通信预算。[JSON 命令入口](https://github.com/embodied-fc/arena/blob/HEAD/gc/src/main.rs)仅开放一部分，并启用了 `no_delay`，可用 Arena 名册覆盖官方人数。 | GC 继续作为比分、状态、表和罚时权威；把未接动作按规则接出，不能用工作台另外存一份比分。选定规则版本后固定该版时序。 |
-| Bridge、自动判罚和物理 | [`OfficialGameControllerBridge`](https://github.com/embodied-fc/arena/blob/HEAD/workbench/official_gc.py) 用仿真步推进 GC，开启 `auto_finish` 并用工作台半场时长，按回执投影。[重开追踪](https://github.com/embodied-fc/arena/blob/HEAD/workbench/restart_law.py)记录开球、界外球和任意球的触球证据，活球后继续核验进球资格；证据不足交主裁复核。几何出界仍有 margin，末触球未知的底线球可落到默认门球。[自动候选器](https://github.com/embodied-fc/arena/blob/HEAD/workbench/automatic_calls.py)支持部分明确离场与倒地失能，遇外部碰撞、近球需追加任意球等情况转人工。 | 自动判定的信号是比赛线程每个物理子步的观测；球入网仅是候选，先授权判决再提交。物理摆位、移出、复位、回场局部感知与虚拟硬件门控均归 Arena。达到半场时按球停/出界、点球完成与规则例外吹停。 |
-| 控制台与记录 | [裁判台 `/gc`](zh/referee.md)显示比分、合法动作、判罚和日志。本地是 v7 内核的 JSON 包装；独立的[外部 GC 接收器](https://github.com/embodied-fc/arena/blob/HEAD/robocup_core/arena/game_controller.py)只解析 UDP v19，而[官方 GC v7][gc]的 UDP 线协议是 v20，不能把内核接入视为 v20 兼容。 | 单场指定唯一 GC 权威；日志将 `physics_evidence → referee_call → gc_accepted/rejected → placement_applied` 对齐到同一场次、阶段、仿真时刻与判罚身份。只把获准的角色状态/哨声流发布到对应席位；录像可见真值和队内通信预算必须分开。 |
+[官方裁判台](zh/referee.md)按 GC 返回的状态显示比分、计时和合法操作。Arena 提供物理证据并按裁判结果摆位；[自动判罚范围](AUTOMATIC_REFEREE.md)列出了检测条件与需要人工复核的情况。参赛程序从 [GC 网络](zh/hardware.md#gc-network)接收裁判报文，观战与回放通过[独立的只读接口](zh/api.md)访问。
 
-[hsl]: https://hsl.robocup.org/
 [release]: https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/releases/tag/rules-2026-v1.1.1
 [pdf]: https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/releases/download/rules-2026-v1.1.1/Rules.pdf
-[main]: https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/compare/rules-2026-v1.1.1...b35161057a41e7c50c3db800b1653c0871dd475c
 [budget]: https://hsl.robocup.org/2026/07/03/gamecontroller-and-message-limit/
 [results]: https://hsl.robocup.org/robocup-2026/results/
 [gc]: https://github.com/RoboCup-HumanoidSoccerLeague/GameController/releases/tag/v7.0.0

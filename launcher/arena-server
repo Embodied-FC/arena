@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Manage local Arena Server instances and open the Arena Launcher."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+import webbrowser
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ROOT / 'launcher'
+LAUNCHER_INSTANCE = 'launcher'
+
+
+def arguments():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='action', required=True)
+    for action in ('run', 'start', 'status', 'stop'):
+        cmd = commands.add_parser(action)
+        if action != 'run':
+            cmd.add_argument('--name', default='default', help='local server instance')
+        if action in ('run', 'start'):
+            cmd.add_argument('--port', type=int, default=0, help='HTTP port, 0 for automatic')
+    desktop = commands.add_parser('launcher', help='open the local Arena Launcher')
+    desktop.add_argument(
+        '--no-browser', action='store_true', help='print the launcher URL without opening a browser')
+    for cmd in (desktop, commands.choices['run'], commands.choices['start']):
+        cmd.add_argument('--hardware-bind', metavar='IP')
+        cmd.add_argument('--gc-team-interface', action='append', metavar='TEAM_ID=IP')
+        cmd.add_argument('--gc-target', action='append', metavar='IP')
+    args = parser.parse_args()
+    if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}', getattr(args, 'name', 'default')):
+        parser.error('invalid instance name')
+    if not 0 <= getattr(args, 'port', 0) <= 65535:
+        parser.error('port must be between 0 and 65535')
+    return args
+
+
+def command(args):
+    python = ROOT / '.venv/bin/python'
+    cmd = [str(python) if python.is_file() else sys.executable, str(LAUNCHER / 'desktop.py'), '--port', str(args.port)]
+    if args.hardware_bind:
+        cmd.extend(['--hardware-bind', args.hardware_bind])
+    for interface in args.gc_team_interface or []:
+        cmd.extend(['--gc-team-interface', interface])
+    for target in args.gc_target or []:
+        cmd.extend(['--gc-target', target])
+    return cmd
+
+
+
+def owned_entry(pid, token):
+    if pid <= 1 or not re.fullmatch('[0-9a-f]{32}', token):
+        return None
+    result = subprocess.run(['ps', '-ww', '-p', str(pid), '-o', 'command='], text=True, capture_output=True)
+    if f'--server-id={token}' not in result.stdout.split():
+        return None
+    return f' {LAUNCHER / "desktop.py"} ' in result.stdout
+
+
+def endpoint(folder, token):
+    try:
+        marker, url = (folder / 'ready').read_text().split()
+    except (OSError, ValueError):
+        return None
+    match = re.fullmatch(r'http://127\.0\.0\.1:(\d+)/#[A-Za-z0-9_-]{43}', url)
+    if marker != token or not match:
+        return None
+    port = int(match[1])
+    if not 0 < port <= 65535:
+        return None
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+    try:
+        conn.request('GET', '/healthz')
+        response = conn.getresponse()
+        if response.status == 200 and json.load(response).get('launcher') == 'arena-composer':
+            return url
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    return None
+
+
+def stop(pid, token):
+    if owned_entry(pid, token):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        # Wait for an active match to close before releasing this instance.
+        for _ in range(950):
+            if not owned_entry(pid, token):
+                return True
+            time.sleep(.1)
+        return False
+    return True
+
+
+def instance_process(folder):
+    try:
+        return int((folder / 'server.pid').read_text()), (folder / 'instance').read_text().strip()
+    except (FileNotFoundError, ValueError):
+        return 0, ''
+
+
+def open_menu(args, url):
+    print(url, flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    return 0
+
+
+def manage(args, folder):
+    pidfile, identity, log = (folder / name for name in ('server.pid', 'instance', 'server.log'))
+    pid, token = instance_process(folder)
+    running = owned_entry(pid, token)
+    if args.action == 'stop':
+        if running and not stop(pid, token):
+            sys.exit(f'Shutdown timed out; check {log}')
+        print(f'{args.name}: stopped' if running else f'{args.name}: not running')
+        return 0
+    if running:
+        url = endpoint(folder, token)
+        if args.action == 'launcher':
+            if args.hardware_bind or args.gc_target or args.gc_team_interface:
+                sys.exit('Stop the launcher before changing network settings: ./launcher/arena-server stop --name launcher')
+            if not url:
+                sys.exit(f'Arena is not ready; check {log}')
+            return open_menu(args, url)
+        print(f'{args.name}: pid {pid}, {url or "not ready"} (log: {log})')
+        if args.action == 'start':
+            sys.exit('Instance already running. Use another --name or stop it first.')
+        return 0 if url else 1
+    if args.action == 'status':
+        print(f'{args.name}: not running')
+        return 3
+    # A clean checkout may need to compile the controller before the server can
+    # get to its own readiness deadline.
+    try:
+        gc_binary = subprocess.check_output(
+            [ROOT / 'tools/build_game_controller.sh', '--ensure'], text=True,
+        ).strip()
+    except subprocess.CalledProcessError:
+        sys.exit('Could not prepare the official GameController.')
+    # Defer cancellation until the detached helper has registered the PID.
+    cancelled = False
+
+    def cancel(*_):
+        nonlocal cancelled
+        cancelled = True
+
+    signal.signal(signal.SIGINT, cancel)
+    signal.signal(signal.SIGTERM, cancel)
+    token = uuid.uuid4().hex
+    identity.write_text(token)
+    subprocess.run([sys.executable, LAUNCHER / '_detached_launch.py', '--cwd', ROOT,
+                    '--log-file', log, '--pid-file', pidfile, '--', *command(args),
+                    f'--server-id={token}'], check=True, start_new_session=True,
+                   env={**os.environ, 'EFC_SERVER_READY': str(folder / 'ready'),
+                        'EFC_ARENA_GC_BINARY': gc_binary})
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 30
+    while not cancelled and time.monotonic() < deadline and owned_entry(pid, token):
+        url = endpoint(folder, token)
+        if url and not cancelled and owned_entry(pid, token):
+            if args.action == 'launcher':
+                return open_menu(args, url)
+            print(f'{args.name}: ready (pid {pid})\nArena: {url}\nLog: {log}')
+            return 0
+        time.sleep(.15)
+    if not stop(pid, token):
+        sys.exit(f'Start and shutdown timed out; check {log}')
+    if cancelled:
+        sys.exit('Start cancelled')
+    sys.exit(f'Arena Server failed to become ready; check {log}')
+
+
+def main():
+    args = arguments()
+    if sys.platform == 'darwin':
+        os.environ['PATH'] = os.pathsep.join((os.environ.get('PATH', os.defpath), str(Path.home() / '.docker/bin')))
+    if args.action == 'run':
+        os.environ['EFC_ARENA_GC_BINARY'] = subprocess.check_output(
+            [ROOT / 'tools/build_game_controller.sh', '--ensure'], text=True,
+        ).strip()
+        cmd = command(args)
+        os.chdir(ROOT)
+        os.execv(cmd[0], cmd)
+    os.umask(0o077)
+    name = LAUNCHER_INSTANCE if args.action == 'launcher' else args.name
+    if name == LAUNCHER_INSTANCE and sys.platform == 'darwin':
+        port = os.environ.get('EFC_ARENA_PORT')
+        runtime = 'runtime' if port in (None, '8799') else f'runtime-{int(port)}'
+        os.environ.setdefault('ROBOCUP_RUN_DIR', str(Path.home() / 'Library/Application Support/EFC Arena' / runtime))
+    folder = Path(os.environ.get('ROBOCUP_RUN_DIR') or ROOT / 'logs').resolve() / 'servers' / name
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == 'launcher':
+            args.name = name
+            args.port = int(os.environ.get('EFC_ARENA_PORT', '0'))
+            if not 0 <= args.port <= 65535:
+                sys.exit('Invalid EFC_ARENA_PORT')
+        return manage(args, folder)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,8 +1,0 @@
-robot: t2
-seats: 11
-ai: none
-pitch: fifa
-renderer: three
-enable_3d: true
-wait_for_pilot: false
-duration: 300

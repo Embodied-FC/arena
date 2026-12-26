@@ -1,7 +1,0 @@
-quick_game: true
-robot: t2
-seats: 2
-pitch: stadium
-enable_3d: true
-renderer: three
-duration: 180

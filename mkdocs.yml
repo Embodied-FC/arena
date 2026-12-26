@@ -1,5 +1,5 @@
 site_name: EFC Arena
-site_description: EFC Arena 游戏、足球仿真比赛与观战的工程文档
+site_description: 机器人足球比赛、虚拟硬件接入、裁判与回放指南
 site_url: https://embodied-fc.github.io/arena/
 repo_name: embodied-fc/arena
 repo_url: https://github.com/embodied-fc/arena
@@ -31,6 +31,12 @@ theme:
         icon: material/brightness-4
         name: 切换到浅色模式
 
+extra:
+  version:
+    provider: mike
+    default:
+      - latest
+      - dev
 
 plugins:
   - search:
@@ -39,6 +45,7 @@ plugins:
         - en
 
 markdown_extensions:
+  - attr_list
   - admonition
   - tables
   - toc:
@@ -57,20 +64,29 @@ markdown_extensions:
 
 nav:
   - 首页: index.md
-  - 使用与接入:
-      - 产品概览: zh/index.md
-      - 玩家手册: zh/play.md
-      - 观战、回放与战术分析: zh/watch.md
+  - 快速入门: zh/quickstart.md
+  - 运行比赛:
+      - 主机发行包: BINARY.md
+      - 本地启动器: zh/index.md
+      - 安装与部署: HARDWARE_HOST.md
+      - 配置与开赛: zh/match.md
+      - 容器席位与网络: zh/fleet.md
+      - 真人操控与球队调试: zh/play.md
+      - 观战与回放: zh/watch.md
+      - 比赛诊断: MATCH_DIAGNOSTICS.md
+  - 执裁:
       - 官方裁判台: zh/referee.md
-      - HTTP 与 WebSocket 参考: zh/api.md
-      - 虚拟硬件与机器人接入: zh/hardware.md
-  - 工程参考:
-      - 运行 5v5 比赛: ROBOVERSE.md
-      - 比赛主机: HARDWARE_HOST.md
-      - 场次配置: CONFIG.md
-      - 运行时与插件架构: CORE_ARCHITECTURE.md
-      - 比赛录制与回放: BRAIN_BRIDGE.md
       - 自动判罚范围: AUTOMATIC_REFEREE.md
       - HSL 2026 规则对照: HSL_RULES_2026.md
-      - 浏览器玩家参考: BROWSER_PLAY.md
+  - 接口参考:
+      - 接口索引与观战 HTTP: zh/api.md
+      - 虚拟硬件与关节命令: zh/hardware.md
+      - Robot 与 Match 契约: zh/contracts.md
+      - Workshop 身体包: ROBOT_BODIES.md
+      - 私有调试遥测: DEBUG_TELEMETRY.md
+      - 录制与物理帧: MATCH_RECORDING.md
+  - 工程参考:
+      - 设计哲学: design-philosophy.md
+      - 运行时架构: CORE_ARCHITECTURE.md
       - 仓库结构: repository_structure.md
+      - 参与贡献: https://github.com/embodied-fc/arena/blob/HEAD/CONTRIBUTING.md

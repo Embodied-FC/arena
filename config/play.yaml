@@ -1,6 +1,0 @@
-robot: t2
-seats: 2
-ai: red
-pitch: stadium
-enable_3d: true
-wait_for_pilot: true

@@ -1,4 +1,0 @@
-# Full workbench environment: kernel + MuJoCo Studio/Filament rendering + web UI.
--r core.txt
-mujoco-studio>=4.0
-mujoco-studio-wasm>=4.0

@@ -8,5 +8,11 @@ __pycache__/
 /build/
 /dist/
 /logs/
+/output/
+/matches/
+/runs/
+/site/
+/.playwright-cli/
 /MUJOCO_LOG.TXT
 /.runtime/native/
+/.efc/assets/

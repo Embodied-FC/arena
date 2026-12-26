@@ -24,12 +24,12 @@ jobs:
         with:
           node-version: '24'
       - name: Install dependencies for source regression
-        run: python -m pip install -r requirements/hardware.txt pytest 'websockets>=13' onnx onnxruntime 'mkdocs-material>=9.5'
+        run: python -m pip install -e '.[core,dev,docs]'
       - name: Check core and synthetic physics, without robot assets
-        run: python scripts/test_source.py -q
+        run: ./tests/test_core.sh --public -q
       - name: Check browser components
-        run: node --test workbench/ui/tests/*.mjs
+        run: node --test efc_arena/web/ui/tests/*.test.mjs
       - name: Check the referee protocol
-        run: cargo test --locked --manifest-path gc/Cargo.toml
+        run: cargo test --release --locked --manifest-path gc/Cargo.toml --workspace
       - name: Build the documentation
         run: mkdocs build --strict

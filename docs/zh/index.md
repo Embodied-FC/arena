@@ -1,50 +1,50 @@
-# 一块球场，三种比赛模式
+# 本地启动器与比赛入口
 
-在 Arena，你可以用鼠标、键盘或手柄操控人形机器人。跑位、带球，再拖出一脚传球或射门。想看一次进攻是怎么形成的，就从球员视角切到全场，暂停回放，在草坪上选一个位置比较战术读数。
+Arena 主机运行球场和裁判。要让机器人上场，每台还需要一个控制它的程序。先根据手头的材料选择入口：
 
-*球员在自定义射门中练习：视野遮罩与小雷达帮助判断这台机器人看到了什么。*
+| 你已经有 | 下一步 |
+| --- | --- |
+| 只有一份 Arena 源码 | [用两台测试机体验证主机](quickstart.md)，不需要另外安装机体 |
+| 阵容配置和控制程序 | [用终端运行 v3 比赛](match.md#mixed-bodies)，各席可使用不同机体 |
+| 身体包和球队镜像 | 打开本地启动器，配置 [Docker 席位](fleet.md) |
+| Human Player 或 Starter Team 项目 | 在 [Studio 中操控或调试](play.md)，由 Studio 启动本场程序 |
+| 主办方给的观战链接、裁判链接或录像 | [观战与回放](watch.md) · [官方裁判台](referee.md) |
 
-## 选一个入口
+<a id="local-server"></a>
 
-| 我想…… | 入口 | 能做什么 |
-| --- | --- | --- |
-| 亲自踢球 | [玩家手册](play.md) | 开一场三分钟 2v2、训练传射，或创建每队 1–11 人的本地房间。 |
-| 看懂一次进攻 | [观战、回放与战术分析](watch.md) | 只读观战、即时回放，查看场控、传球线路与射门威胁，或打开持久录像复盘。 |
-| 执裁一场比赛 | [官方裁判台](referee.md) | 用 GameController 管理比赛阶段、比分和罚时；调整开球站位，复核自动判罚。 |
-| 写观战工具或联调界面 | [HTTP 与 WebSocket 参考](api.md) | 读取全场快照，核对裁判、观战与球员会话的接口和权限。 |
-| 接自己的机器人程序 | [虚拟硬件与机器人接入](hardware.md) | 收单席传感器、发关节目标，再通过 Studio / Fleet 部署十席比赛。 |
+## 在本机启动 Arena Server
 
-| 模式 | 谁控制场上机器人 | 比赛规则 |
-| --- | --- | --- |
-| 快速赛与本地房间 | 人类玩家在浏览器接管席位；其他席位按场次配置运行。T2 软件运控由工作台加载外部 `t2-motion`。 | 娱乐赛流程，适合快速开赛和练习。 |
-| 官方裁判模式 | 使用本机软件席位。 | 官方 GC 管理状态、判罚和计时；Arena 提供部分可由物理证据支持的自动判罚。 |
-| 原生 T2 5v5 虚拟硬件 | 十个外部应用各持一个独立席位，读取传感器并运行自己的决策与运控。 | Arena 主机和 Fleet 确认所有席位就绪后才开球。主机向席位发布裁判封包。 |
+先按[比赛主机安装](../HARDWARE_HOST.md#source-install)准备环境。macOS 用户可以双击已安装的 `EFC Arena.app`。也可以从 Arena 源码目录运行：
 
-当前官方裁判台只支持本机软件席位。原生 T2 5v5 有独立的[比赛主机入口](../HARDWARE_HOST.md)。
-
-## 观战看到的，和球员看到的
-
-*直播的定格查分只固定分析画面，比赛继续。热图根据全场状态估算空间，读数不包含球队内部决策，也不是进球概率。*
-
-浏览器玩家收到的是席位观测；正式机器人的端口同样只提供本席虚拟传感器。默认几何检测和自身真值位姿适合决策与运控联调；即使开启 RGB-D，也需要单独设计真实相机与自主定位的验收。全场状态供观战、录像和裁判使用，裁判链接含凭据。
-
-## 各模块如何连接
-
-```mermaid
-flowchart LR
-    Player["浏览器球员"] <-->|本席观测与玩家指令| WB["Workbench · 组合、玩家会话与渲染"]
-    View["观战与战术分析"] <-->|只读快照与回放| WB
-    Judge["裁判台"] <-->|合法动作与比赛状态| WB
-    WB <-->|状态与判罚| GC["官方 GameController（启用时）"]
-    WB <-->|场次编排与快照| Core["核心 · MuJoCo 物理、传感器与比赛循环"]
-    Robot["机型与软件运控插件"] <-->|机型、观测与动作| Core
-    Core <-->|本席传感器与关节目标| Seat["虚拟硬件 · 每席独立 TCP"]
-    Seat <-->|本席消息| App["外部机器人大脑与运控"]
-    Studio["Studio / Fleet"] -->|部署并绑定席位| App
-    Core --> Record["比赛事件与录制帧"]
-    Record --> Offline["离线回放与分析"]
+```bash
+.venv/bin/python launcher/arena-server launcher
 ```
 
-`robocup_core/` 不依赖 Web UI，可无头运行。`robots/` 定义机型并提供软件模式的运行时插件。`workbench/` 负责页面、席位接管、裁判与渲染；玩家 WebSocket 属于这个工作台。机器人的正式接入使用虚拟硬件，旧 HTTP / WebSocket Pilot SDK 和 ROS 桥已退役。
+高级启动器随 Arena 提供，无需安装 Studio。默认在宿主机上使用 Docker：未安装时按页面提示安装，已安装但未运行时启动 Docker，再重新检测。按[容器部署](fleet.md)准备裁判和球队镜像。选好每席身体、镜像、开球方、半场和感知权限后启动。Arena 在本场结束或取消时回收受管资源。
 
-继续阅读：[运行时与机型插件](../CORE_ARCHITECTURE.md) · [场次配置](../CONFIG.md) · [比赛录制与回放](../BRAIN_BRIDGE.md) · [仓库结构](../repository_structure.md)
+可以打开 `.efcmatch`，或导入 v1/v2/v3 [比赛配置](match.md)。导入 YAML 时展开为逐席阵容，默认进入外接模式；即使导入旧配置，桌面启动也按本场逐席签发 mTLS 身份。
+
+已有独立运行的机器人程序时，选择外接模式，启动后把每席的 ZIP 只交给对应程序。`endpoint.json` 给出本席端点、硬件描述和裁判通信设置；`ca.pem`、`cert.pem`、`key.pem` 是本场凭据。使用 SDK 时将 `identity_dir` 设为客户端本机的解压目录。比赛结束后删除该副本。
+
+关闭浏览器不会停止后台服务；需要停止时运行 `./launcher/arena-server stop --name launcher`，并沿用启动时的 `ROBOCUP_RUN_DIR` 与 `EFC_ARENA_PORT`（如果设置过）。
+
+终端也可以管理本地实例，`start`、`status` 和 `stop` 用同一实例名称，`run` 在前台运行：
+
+```bash
+./launcher/arena-server start --name matchday
+./launcher/arena-server status --name matchday
+./launcher/arena-server stop --name matchday
+./launcher/arena-server run --port 8798
+```
+
+`start` 打印启动器 URL 和日志路径；`run` 可按 Ctrl+C 停止。多个实例使用不同名称和端口，省略端口时可自动分配。启动器仅在本机回环地址提供页面，操作受同源限制。跨主机布置机器人请按[比赛网配置](match.md#network)设置 TCP 监听和 GC 报文目标。
+
+<a id="architecture"></a>
+
+## 比赛由谁启动和管理
+
+- **Arena 桌面或终端**：配置单场比赛，托管容器或等待外部程序按公布的[逐席端点](hardware.md)接入。比赛开始后使用本场的 `watch_url` 观战。
+- **Studio**：读取 Arena 的编排界面，提供本地项目绑定和 F5 调试。普通全镜像比赛由 Arena 部署。
+- **League 整机赛**：一个 Worker 同时只监督一个 Arena 实例，提交部署计划，读取[运行状态与结果](contracts.md)。Arena 管理本场容器和网络。赛程、重试与结算由 League 处理。
+
+这些入口共用 Arena 的物理和虚拟硬件。官方 GameController（GC）决定阶段、计时、比分和处罚。参赛程序读取本席观测及独立的裁判报文，全场观战和执裁各有[单独的授权](api.md)。内部调用顺序见[运行时架构](../CORE_ARCHITECTURE.md)。

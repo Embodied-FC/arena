@@ -1,22 +1,42 @@
-# Automatic calls in a simulated official match
+# 自动判罚范围与复核
 
-Rules source: RoboCup Humanoid Soccer League [Laws of the Game 2026 v1.1.1](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/releases/tag/rules-2026-v1.1.1), June 29, 2026 ([playing field](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/tree/06c44d4b0ea2fd3cd4fdcc2a7cb907f6ace400dc/rules), [Law 12 TeX](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/blob/06c44d4b0ea2fd3cd4fdcc2a7cb907f6ace400dc/rules/game.tex), [numerical values](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/blob/06c44d4b0ea2fd3cd4fdcc2a7cb907f6ace400dc/common/variables.tex)). Call legality, player penalty, and penalty timers come from the [official GameController v7.0.0](https://github.com/RoboCup-HumanoidSoccerLeague/GameController/tree/v7.0.0), specifically its [`Penalize` action](https://github.com/RoboCup-HumanoidSoccerLeague/GameController/blob/v7.0.0/game_controller_core/src/actions/penalize.rs). See [the local referee guide](zh/referee.md) for setup.
+Arena 根据物理证据提出裁判操作，官方 GameController（GC）校验操作并管理比分、处罚与计时。自动与人工入口共用球的判定规则；球员失能处理按入口区分。规则目标与实现边界见 [HSL 2026 规则对照](HSL_RULES_2026.md)。
 
-| Automatic call | Where it applies | Evidence required |
+## 越线、进球与复核
+
+每个物理子步都检查整球是否越线。斜穿场角取最先越过的线，触球归属使用该时刻之前的证据。中圈开球时，开球队在场至少三人，进对方球门前须有第二名机器人触球；一至两人时须由开球者在圈外触球。定位球限制解除不等于已具备直接得分资格。Arena 对违规直接射入对方球门判门球，对直接乌龙判角球，这是本平台采用的重开约定。
+
+**待复核**表示已经检测到越线，但缺少可靠的末触球、开球或进球资格证据，或 GC 没有接受自动裁决。手动裁判台会保留证据并暂停，等裁判判进球、指定重开或选择坠球；等待时间不计入比赛。若是终场最后一拍，先落实判决再结束半场。无人值守的自动比赛遇到证据不足时采用中点坠球，不猜归属。复盘见[比赛录制](MATCH_RECORDING.md)。
+
+## 手动裁判台：什么时候需要人来判
+
+在[官方裁判台](zh/referee.md)中启用自动判罚后，检测器检查以下情况。证据不足或应同时判任意球时，记录 `automatic_review` 交给裁判。对明确事件发起处罚请求，GC 接受后记录 `automatic_penalty`；拒绝时转为复核。
+
+| 判罚 | 触发条件 | 容易误判的情况 |
 | --- | --- | --- |
-| Leaving the Field (§12.5.8) | PLAY, with a defined carpet | The simulated robot starts inside the carpet, crosses its **outer** edge, and remains clearly outside for 0.75 s. Crossing a white touchline alone does not trigger the call. |
-| Illegal Positioning (§12.5.1) | SET | The whole collision envelope remains clearly outside the painted field of play for 0.75 s. This implementation covers that condition only; it does not infer kickoff halves, avoidance areas, or excess defenders. |
-| Incapable Robot (§12.5.5) | PLAY | Robot is low, tilted, and in contact with the ground. Measured executor activity shows either no get-up attempt for **20 s** or **three** failed attempts (**four** if physical contact from another robot was observed). A responsive robot standing still is not penalized. |
+| 擅自离场 §12.5.8 | PLAY 阶段，从地毯内越过地毯**外沿**，持续明确在外至少 0.75 秒且接触地面 | 越过边线白线不等于离场。没有地毯边界时无法触发；开始观测时已在地毯外或可能受其他机器人干扰时转复核。 |
+| 非法站位 §12.5.1 | SET 阶段，整个碰撞包络越过场内同一条边界，持续明确在外至少 0.75 秒且接触地面 | 此检查不推断开球半场、中圈避让或防守人数。接触干扰可能触发复核。 |
+| 失能 §12.5.5 | PLAY 阶段，机体低矮、倾斜且触地；倒地 20 秒未尝试起身，或已失败 3 次，观察到外力干扰时为 4 次 | 静止站立不触发。起身行为未知或未尝试且可能受干扰时转复核。 |
 
-The 20 s and attempt limits are from the rulebook. The 5 cm boundary tolerance, 0.75 s outside window, posture and height thresholds, recovery stability, contact lookback, sample gap, and 5 s re-entry grace are Arena defaults in `AutomaticCallConfig`. The geometry check uses MuJoCo collision geometry and bounding spheres, and requires clearance across one common edge. This makes the call conservative for a robot on a line or straddling a corner. The carpet includes the configured border strip. A scene with no carpet geometry does not produce an automatic Leaving the Field call.
+边界判断用 MuJoCo 碰撞几何的包围球。对压线和跨角情况取保守结果。PLAY 中若球位置未知，或犯规位置距球不超过本场中圈半径加边界容差，需裁判一并决定处罚和重开方式。推搡、手球、持球、缠网和主观意图仍由裁判判断。
 
-If another robot contacts a player near its crossing, or the player was already outside when observation began, Arena asks for review. For an incapable robot, Arena uses the rulebook's higher attempt limit if contact was observed, and asks for review if the robot had no verified attempt and contact may have disturbed it. Unknown recovery telemetry (such as raw joint control) is also sent for review. Law 12 requires a free kick when the infraction occurs near the ball; Arena checks the configured centre circle radius and sends close calls to the referee for the combined penalty and restart decision. It also asks for review when ball position is unavailable. The referee still judges pushing, handball, holding, goal net entanglement, intent, and other cases not covered here.
+在裁判记录中查看 `robot_id`、`reason`、`sim_time_s`、`evidence` 及其中的 `match_clock_s`、`review_reason`（如有）。关闭检测、重置机体、切换阶段、暂停或时间不连续会清除正在积累的证据。连续事件按席位和规则去重。处罚完成后，裁判按[操作指南](zh/referee.md)处理安置、计时和解除。
 
-The detector runs against simulation physics in official mode. The referee console can turn it off; this clears pending evidence windows. Physical resets, phase changes, clock discontinuities and pauses also clear ongoing evidence, and penalized or re-entering players are exempt. A standing robot must be observed as recovered before a new fall is counted. Each continuous incident generates one call per rule and seat. Reviews and accepted penalties record the physics time, match clock, seat, reason, and the measurements used. A confirmed call applies to the player via official GameController; standard removal, the operator starting the timer once the player is in position, and release use the official penalty lifecycle.
+## 标准自动比赛：倒地后怎么返场
 
-Run the detector and integration tests with:
+`launcher/match.py run` 的硬件比赛在 PLAY 中单独检查场内失能。确认倒地后，控制器可按[席位协议](zh/hardware.md#recovery-report)报告起身进度或主动申请退场。这里不会直接套用上表的两种越界判罚。
+
+- 当前有效的退场请求或达到失败次数阈值时，主机可请求处罚。未验证到起身尝试的持续倒地达到 20 秒，也会触发退场流程。
+- 外部控制器持续报告起身时，20 秒后仍检查进度。进度中断达 2.5 秒，或连续倒地达到 28 秒，主机可以结束等待；更换尝试编号不会重启总时限。
+- GC 接受后，Arena 寻找安全位置，移到本方边线外并固定，再申请开始罚时。GC 解除后释放机体，机器人须自主走回场内。获准返场不代表已回到场内。
+
+## 规则来源与实现参数
+
+采用 [HSL 2026 v1.1.1](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/releases/tag/rules-2026-v1.1.1) 的 [Law 12](https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules/blob/06c44d4b0ea2fd3cd4fdcc2a7cb907f6ace400dc/rules/game.tex) 和 [GC v7.0.0 的 Penalize 操作](https://github.com/RoboCup-HumanoidSoccerLeague/GameController/blob/v7.0.0/game_controller_core/src/actions/penalize.rs)。20 秒和 3/4 次起身尝试来自规则。5 cm 边界容差、0.75 秒窗口、姿态阈值、5 秒返场保护和额外的起身等待属于 Arena 实现，见 `efc_arena/server/automatic_calls.py` 的 `AutomaticCallConfig`。
+
+在安装开发依赖的源码目录验证：
 
 ```sh
-cargo build --release --locked --manifest-path gc/Cargo.toml
-.venv/bin/python -m pytest -q robocup_core/tests/test_automatic_calls.py
+./tools/build_game_controller.sh
+.venv/bin/python -m pytest -q tests/core/test_automatic_calls.py
 ```

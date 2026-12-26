@@ -1,6 +1,5 @@
-robot: t2
-seats: 5
-ai: none
-pitch: stadium
-enable_3d: true
-wait_for_pilot: false
+version: 1
+preset: t2-5v5
+duration_s: 180
+field: beijing2026
+referee_balance: true

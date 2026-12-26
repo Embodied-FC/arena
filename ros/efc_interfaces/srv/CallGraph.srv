@@ -1,0 +1,5 @@
+string arguments_json
+---
+bool success
+string result_json
+string error

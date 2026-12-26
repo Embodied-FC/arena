@@ -3,23 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Interface
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 import time
-from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import uuid4
 
 from fleet_network import (
-    GC_PORT, GC_RETURN_PORT, MATCH_LABEL, apply_network, docker, local_docker_host, prepare_network, validate_network,
+    GC_PORT, GC_RETURN_PORT, MATCH_LABEL, apply_network, docker, docker_executable, local_docker_host, prepare_network, validate_network,
 )
 from match_roster import TEAM_NUMBERS, hardware_body_roster
 from seat_identity import SERVER_NAME, issue
+from efc_arena.private_paths import private_temporary_directory, private_write, require_private
 
 
 ROBOT_IMAGE_LABEL = "io.embodied-fc.arena.robot"
@@ -168,9 +168,8 @@ class Fleet:
             raise ValueError("Remote seats require a private assignment output")
         if self._assignment_path is not None:
             parent = self._assignment_path.parent
-            private = parent.lstat()
-            if (not stat.S_ISDIR(private.st_mode) or stat.S_IMODE(private.st_mode) != 0o700
-                    or private.st_uid != os.geteuid() or self._assignment_path.resolve().is_relative_to(self.out)
+            require_private(parent, directory=True)
+            if (self._assignment_path.resolve().is_relative_to(self.out)
                     or self._assignment_path.exists() or self._assignment_path.is_symlink()):
                 raise ValueError("Choose a new assignment file in a private directory outside the match evidence")
         self._published = False
@@ -226,10 +225,14 @@ class Fleet:
         if cancelled and cancelled():
             raise InterruptedError("Docker match setup cancelled")
         self._docker_host = local_docker_host()
-        self._staging = TemporaryDirectory(prefix="efc-arena-", dir="/tmp")
-        self._identity_dir = Path(self._staging.name).resolve() / "identity"
+        self._staging = ExitStack()
+        staging = self._staging.enter_context(private_temporary_directory(
+            prefix="efc-arena-", dir=None if os.name == "nt" else "/tmp",
+        ))
+        self._identity_dir = staging.resolve() / "identity"
         issue(self._identity_dir, self.seats)
-        for robot in self.robots:
+        # Docker Desktop translates the Windows ACL for its read-only mount.
+        for robot in self.robots if os.name != "nt" else ():
             seat = self._identity_dir / "clients" / robot
             # Containers can use any UID. Only this seat directory is mounted;
             # its private ancestors and the host credentials stay outside Docker.
@@ -274,7 +277,7 @@ class Fleet:
             self._sim_host = bind
         return [
             "--gc-routes", str(self.routes),
-            "--gc-command", json.dumps(["docker", "--host", self._docker_host, "container", "start", "-ai", self._gc_id]),
+            "--gc-command", json.dumps([docker_executable(), "--host", self._docker_host, "container", "start", "-ai", self._gc_id]),
             "--hardware-bind", bind,
             "--identity-dir", str(self._identity_dir),
         ]
@@ -449,10 +452,11 @@ class Fleet:
                 "robot": robot,
                 "identity": {name: (identity / name).read_text(encoding="ascii") for name in SEAT_IDENTITY_FILES},
             }
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._assignment_path.parent) as pending:
-            json.dump(dict(schema=1, match_id=self.out.name, assignments=assignments), pending, allow_nan=False)
-            pending.flush()
-            os.link(pending.name, self._assignment_path)
+        with private_temporary_directory(prefix=".publish-", dir=self._assignment_path.parent) as folder:
+            pending = folder / "assignments.json"
+            data = dict(schema=1, match_id=self.out.name, assignments=assignments)
+            private_write(pending, json.dumps(data, allow_nan=False).encode("utf-8"))
+            os.link(pending, self._assignment_path)
             self._published = True
 
     def _owned(self, kind, label, names):
@@ -489,7 +493,7 @@ class Fleet:
                 failures.append(f"Remove private assignments: {exc}")
         if self._staging is not None:
             try:
-                self._staging.cleanup()
+                self._staging.close()
                 self._staging = None
             except OSError as exc:
                 failures.append(f"Remove private staging: {exc}")

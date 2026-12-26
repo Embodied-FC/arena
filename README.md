@@ -10,7 +10,7 @@
 
 ## 直接运行
 
-从 [Releases](https://github.com/Embodied-FC/arena/releases) 下载 [主机发行包](docs/BINARY.md)，解压后在 `arena-host` 下执行 `./arena`。包含 Python 运行时、MuJoCo、官方 GC 和高级启动器。机体、运控和球队程序由参赛方另行提供。使用受管镜像时需要本机 Docker。
+从 [Releases](https://github.com/Embodied-FC/arena/releases) 下载 [主机发行包](docs/BINARY.md)，Windows x64 解压 ZIP 后双击 `arena-host/Arena.exe`；macOS 和 Linux 解压后在 `arena-host` 下执行 `./arena`。包含 Python 运行时、MuJoCo、官方 GC 和高级启动器。机体、运控和球队程序由参赛方另行提供。使用受管镜像时需要本机 Docker。
 
 ## 从源码开始
 

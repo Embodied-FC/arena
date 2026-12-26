@@ -1,13 +1,14 @@
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
-from pathlib import Path
+import os
 import socket
-from tempfile import TemporaryDirectory
 
 import pytest
 
+from efc_arena.private_paths import private_temporary_directory, require_private
 from efc_arena.server.match_control import MatchCancelled, MatchControl, MatchControlError, RESULT_NAME
+from launcher.match_control_client import MatchControl as Client, MatchRequestError
 
 
 class UnixConnection(HTTPConnection):
@@ -23,14 +24,20 @@ class UnixConnection(HTTPConnection):
 
 @pytest.fixture
 def attempt():
-    with TemporaryDirectory(dir="/tmp", prefix="efcm-") as directory:
+    with private_temporary_directory(dir=None if os.name == "nt" else "/tmp", prefix="efcm-") as path:
         token = "worker-token-for-this-attempt"
-        path = Path(directory)
         with MatchControl(path, "42", "a2", token) as control:
             def call(operation, *, match_id="42", attempt_id="a2", auth=token, **params):
+                payload = {"operation": operation, "match_id": match_id, "attempt_id": attempt_id, **params}
+                if os.name == "nt":
+                    from efc_arena._windows_match_pipe import exchange
+
+                    data = {"authorization": f"Bearer {auth}", "payload": payload}
+                    reply = json.loads(exchange("a2", token, json.dumps(data).encode("utf-8"), 2))
+                    return reply["status"], reply["response"]
+
                 client = UnixConnection(str(control.path))
                 try:
-                    payload = {"operation": operation, "match_id": match_id, "attempt_id": attempt_id, **params}
                     client.request("POST", "/match", json.dumps(payload), {"Authorization": f"Bearer {auth}"})
                     response = client.getresponse()
                     return response.status, json.load(response)
@@ -39,6 +46,69 @@ def attempt():
 
             yield control, call
         assert not (path / "control.sock").exists()
+
+
+def test_local_client_controls_only_its_live_attempt():
+    with Client.open("controlled-match") as client:
+        require_private(client.path.parent, directory=True)
+        assert not client.cancel("not started")
+        with MatchControl.from_environment(client.environment({})) as control:
+            assert client.call("status")["attempt_id"] == client.attempt_id
+            with pytest.raises(MatchRequestError) as exc:
+                client.call("status", attempt_id="other-attempt")
+            assert exc.value.code == "stale_attempt"
+            assert client.cancel("stop requested")
+            with pytest.raises(MatchCancelled, match="stop requested"):
+                control.check_cancelled()
+            control.cancelled("stop requested")
+            assert client.call("result")["state"] == "cancelled"
+        assert not client.cancel("already stopped")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipe security descriptor")
+def test_named_pipe_client_refuses_an_endpoint_with_default_permissions():
+    import _winapi
+
+    from efc_arena._windows_match_pipe import _address
+
+    with Client.open("controlled-match") as client:
+        pipe = _winapi.CreateNamedPipe(
+            _address(client.attempt_id, client.token),
+            _winapi.PIPE_ACCESS_DUPLEX | _winapi.FILE_FLAG_OVERLAPPED | _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE,
+            _winapi.PIPE_TYPE_MESSAGE | _winapi.PIPE_READMODE_MESSAGE, 1, 1024, 1024, 1000, _winapi.NULL,
+        )
+        try:
+            with pytest.raises(PermissionError, match="not private"):
+                client.call("status")
+        finally:
+            _winapi.CloseHandle(pipe)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipe connection ordering")
+def test_named_pipe_accepts_client_that_connected_before_server_wait(monkeypatch):
+    import _winapi
+    from threading import Event
+
+    from efc_arena import _windows_match_pipe
+
+    connected = Event()
+    connect = _winapi.ConnectNamedPipe
+    send = _windows_match_pipe._send
+
+    def wait_for_client(*args, **kwargs):
+        # The client is already connected when it starts sending the request.
+        assert connected.wait(1)
+        return connect(*args, **kwargs)
+
+    def signal_connection(*args, **kwargs):
+        connected.set()
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(_winapi, "ConnectNamedPipe", wait_for_client)
+    monkeypatch.setattr(_windows_match_pipe, "_send", signal_connection)
+    with Client.open("early-client") as client:
+        with MatchControl.from_environment(client.environment({})):
+            assert client.call("status")["attempt_id"] == client.attempt_id
 
 
 def poll(control, *, start=lambda: None, pause=lambda: None, resume=lambda: None):

@@ -10,10 +10,12 @@ import re
 import secrets
 import shutil
 import signal
+import sys
 from threading import Event
 from urllib.parse import urlsplit
 
-WEB = Path(__file__).resolve().parents[1] / "efc_arena/web"
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "efc_arena/web"
 ASSETS = {"/": WEB / "launcher/index.html", "/mark.svg": WEB / "ui/mark.svg"}
 for name in ("composer.css", "composer.js", "device.css", "device.js", "launcher.js"):
     ASSETS["/" + name] = WEB / "launcher" / name
@@ -105,7 +107,16 @@ class LauncherHandler(BaseHTTPRequestHandler):
         if (not self._local() or (origins or write) and origins != [f"http://127.0.0.1:{self.server.server_port}"]
                 or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
                 or len(secrets_received) != 1 or not secrets.compare_digest(secrets_received[0].encode(), self.server.token)):
-            return self._json(403, {"error": "请通过 Arena 桌面入口重新打开启动器。"})
+            self._json(403, {"error": "请通过 Arena 桌面入口重新打开启动器。"})
+            # Winsock resets the connection if a rejected POST still has unread data.
+            length = self.headers.get("Content-Length", "")
+            if write and re.fullmatch(r"[0-9]{1,7}", length) and int(length) <= 160 * 1024:
+                self.connection.settimeout(0.5)
+                try:
+                    self.rfile.read(int(length))
+                except OSError:
+                    pass
+            return
         composer = self.server.composer
         try:
             if not write:
@@ -146,7 +157,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             self._json(409, {"error": str(exc)})
 
 
-def main():
+def main(argv=None):
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    if os.name == "nt":
+        from _windows_process import contain_children
+
+        contain_children()
     from desktop_composer import DesktopComposer
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -155,27 +172,43 @@ def main():
     parser.add_argument("--hardware-bind")
     parser.add_argument("--gc-target", action="append")
     parser.add_argument("--gc-team-interface", action="append", metavar="TEAM_ID=IP")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.server_id and not re.fullmatch(r"[0-9a-f]{32}", args.server_id):
+        parser.error("invalid server identity")
     ready = Path(os.environ["EFC_SERVER_READY"]) if args.server_id else None
+    shutdown = ready.with_name(f"stop-{args.server_id}") if ready and os.name == "nt" else None
+    if shutdown is not None and shutdown.exists():
+        return
     stop = Event()
+    if os.name == "nt" and not args.server_id:
+        from _windows_process import watch_console
+
+        watch_console(stop)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     with ThreadingHTTPServer(("127.0.0.1", args.port), LauncherHandler) as server:
-        folder = ready.parent if ready else Path(os.environ.get("ROBOCUP_RUN_DIR") or WEB.parents[1] / "logs")
+        folder = ready.parent if ready else Path(os.environ.get("ROBOCUP_RUN_DIR") or ROOT / "logs")
         server.composer = DesktopComposer(folder, hardware_bind=args.hardware_bind, gc_targets=args.gc_target,
                                          team_interfaces=args.gc_team_interface)
         server.timeout = 0.25
         token = secrets.token_urlsafe(32)
         server.token = token.encode()
         url = f"http://127.0.0.1:{server.server_port}/#{token}"
-        print(url if not ready else url.split("#", 1)[0], flush=True)
+        if sys.stdout is not None:
+            print(url if not ready else url.split("#", 1)[0], flush=True)
         if ready:
-            pending = ready.with_suffix(f".{token}.tmp")
-            with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-                stream.write(f"{args.server_id} {url}\n")
+            pending = ready.with_suffix(f".{args.server_id}.tmp")
+            payload = f"{args.server_id} {url}\n".encode("ascii")
+            if os.name == "nt":
+                from efc_arena.private_paths import private_write
+
+                private_write(pending, payload)
+            else:
+                with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+                    stream.write(payload)
             pending.replace(ready)
         try:
-            while not stop.is_set():
+            while not stop.is_set() and (shutdown is None or not shutdown.exists()):
                 server.handle_request()
         finally:
             server.composer.close()

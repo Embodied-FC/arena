@@ -1,12 +1,11 @@
-"""Local client for Arena's private match control socket."""
+"""Local client for Arena's private match control endpoint."""
 from contextlib import contextmanager
 import http.client
 import json
 import math
-from pathlib import Path
+import os
 import secrets
 import socket
-import tempfile
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -32,9 +31,11 @@ class MatchControl:
     @classmethod
     @contextmanager
     def open(cls, job_id):
+        from efc_arena.private_paths import private_temporary_directory
+
         # AF_UNIX addresses must stay short even when evidence is in a deep path.
-        with tempfile.TemporaryDirectory(prefix="efc-match-", dir="/tmp") as path:
-            yield cls(Path(path), str(job_id))
+        with private_temporary_directory(prefix="efc-match-", dir=None if os.name == "nt" else "/tmp") as path:
+            yield cls(path, str(job_id))
 
     def __init__(self, directory, match_id):
         self.path = directory / "control.sock"
@@ -48,6 +49,17 @@ class MatchControl:
 
     def call(self, operation, **fields):
         data = {"operation": operation, "match_id": self.match_id, "attempt_id": self.attempt_id, **fields}
+        if os.name == "nt":
+            from efc_arena._windows_match_pipe import exchange
+
+            raw = exchange(self.attempt_id, self.token, json.dumps({
+                "authorization": f"Bearer {self.token}", "payload": data,
+            }).encode("utf-8"), 1)
+            envelope = json.loads(raw)
+            if not isinstance(envelope, dict) or type(envelope.get("status")) is not int:
+                raise ValueError("Arena Match control returned an invalid response")
+            return self._response(operation, envelope["status"], envelope.get("response"))
+
         conn = UnixConnection(str(self.path), 1)
         try:
             conn.request("POST", "/match", json.dumps(data), {
@@ -57,14 +69,17 @@ class MatchControl:
             body = reply.read(1024 * 1024 + 1)
             if len(body) > 1024 * 1024:
                 raise ValueError("Arena Match control response too large")
-            response = json.loads(body)
-            if not isinstance(response, dict):
-                raise ValueError("Arena Match control returned an invalid response")
-            if reply.status != 200:
-                raise MatchRequestError(operation, response.get("error"), response.get("message", reply.status))
-            return response
+            return self._response(operation, reply.status, json.loads(body))
         finally:
             conn.close()
+
+    @staticmethod
+    def _response(operation, status, response):
+        if not isinstance(response, dict):
+            raise ValueError("Arena Match control returned an invalid response")
+        if status != 200:
+            raise MatchRequestError(operation, response.get("error"), response.get("message", status))
+        return response
 
     def cancel(self, reason):
         try:

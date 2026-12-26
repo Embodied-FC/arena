@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robocup-mujoco"
-version = "0.3.0"
+version = "0.3.1"
 description = "Humanoid soccer simulation, virtual hardware and match hosting"
 readme = "README.md"
 requires-python = ">=3.11"

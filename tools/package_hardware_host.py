@@ -38,7 +38,7 @@ FILES = (
     "tests/launcher/test_analysis_assets.py",
     "tests/launcher/test_seat_identity.py", "tests/launcher/test_mixed_hardware_match.py",
     "tests/launcher/test_archived_hardware_match.py", "tests/__init__.py", "tests/robot_fixture.py",
-    "efc_arena/core/__init__.py",
+    "efc_arena/core/__init__.py", "efc_arena/private_paths.py",
     *(f"efc_arena/core/arena/{name}.py" for name in (
         "__init__", "automatic_gc", "binding", "engine", "game_controller", "gc_client",
         "recording", "referee", "replay", "runner",

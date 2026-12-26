@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Manage local Arena Server instances and open the Arena Launcher."""
 import argparse
-import fcntl
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -17,6 +17,56 @@ import webbrowser
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'launcher'
 LAUNCHER_INSTANCE = 'launcher'
+WINDOWS = os.name == 'nt'
+
+
+def prepare_gc():
+    if WINDOWS:
+        override = os.environ.get('EFC_ARENA_GC_BINARY')
+        binary = Path(override) if override else ROOT / 'gc/arena-gc.exe'
+        if not binary.is_file():
+            sys.exit(f'Cannot find the official GameController: {binary}')
+        return str(binary.resolve())
+    try:
+        return subprocess.check_output([ROOT / 'tools/build_game_controller.sh', '--ensure'], text=True).strip()
+    except subprocess.CalledProcessError:
+        sys.exit('Could not prepare the official GameController.')
+
+
+def instance_folder(name):
+    runtime = Path(os.environ.get('ROBOCUP_RUN_DIR') or ROOT / 'logs').absolute()
+    folder = runtime / 'servers' / name
+    if WINDOWS:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from efc_arena.private_paths import private_mkdir, require_private
+
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        for path in (runtime, folder.parent, folder):
+            try:
+                private_mkdir(path)
+            except FileExistsError:
+                pass
+            require_private(path, directory=True)
+    else:
+        folder = folder.resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+@contextmanager
+def instance_lock(folder):
+    with (folder / 'lock').open('a+b') as lock:
+        if WINDOWS:
+            from _windows_process import instance_lock as byte_lock
+
+            with byte_lock(lock):
+                yield
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
 
 def arguments():
@@ -43,9 +93,8 @@ def arguments():
     return args
 
 
-def command(args):
-    python = ROOT / '.venv/bin/python'
-    cmd = [str(python) if python.is_file() else sys.executable, str(LAUNCHER / 'desktop.py'), '--port', str(args.port)]
+def desktop_args(args):
+    cmd = ['--port', str(args.port)]
     if args.hardware_bind:
         cmd.extend(['--hardware-bind', args.hardware_bind])
     for interface in args.gc_team_interface or []:
@@ -55,10 +104,20 @@ def command(args):
     return cmd
 
 
+def command(args):
+    python = ROOT / '.venv/bin/python'
+    prefix = [sys.executable, '-X', 'utf8'] if WINDOWS else [str(python) if python.is_file() else sys.executable]
+    return [*prefix, str(LAUNCHER / 'desktop.py'), *desktop_args(args)]
 
-def owned_entry(pid, token):
+
+
+def owned_entry(pid, token, stamp):
     if pid <= 1 or not re.fullmatch('[0-9a-f]{32}', token):
-        return None
+        return False
+    if WINDOWS:
+        from _windows_process import process_stamp
+
+        return stamp > 0 and process_stamp(pid) == stamp
     result = subprocess.run(['ps', '-ww', '-p', str(pid), '-o', 'command='], text=True, capture_output=True)
     if f'--server-id={token}' not in result.stdout.split():
         return None
@@ -67,7 +126,7 @@ def owned_entry(pid, token):
 
 def endpoint(folder, token):
     try:
-        marker, url = (folder / 'ready').read_text().split()
+        marker, url = (folder / 'ready').read_text(encoding='ascii').split()
     except (OSError, ValueError):
         return None
     match = re.fullmatch(r'http://127\.0\.0\.1:(\d+)/#[A-Za-z0-9_-]{43}', url)
@@ -89,30 +148,52 @@ def endpoint(folder, token):
     return None
 
 
-def stop(pid, token):
-    if owned_entry(pid, token):
+def stop(folder, pid, token, stamp):
+    if not owned_entry(pid, token, stamp):
+        return True
+    marker = None
+    if WINDOWS:
+        from efc_arena.private_paths import private_write
+
+        # The desktop polls its own per-launch marker, including before HTTP
+        # readiness. We never terminate a PID supplied by the instance files.
+        marker = folder / f'stop-{token}'
+        try:
+            private_write(marker, b'')
+        except FileExistsError:
+            pass
+    else:
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             return True
-        # Wait for an active match to close before releasing this instance.
-        for _ in range(950):
-            if not owned_entry(pid, token):
-                return True
-            time.sleep(.1)
-        return False
-    return True
+    # Wait for an active match to close before releasing this instance.
+    deadline = time.monotonic() + 95
+    while time.monotonic() < deadline:
+        if not owned_entry(pid, token, stamp):
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+            return True
+        time.sleep(.1)
+    return False
 
 
 def instance_process(folder):
     try:
-        return int((folder / 'server.pid').read_text()), (folder / 'instance').read_text().strip()
+        numbers = (folder / 'server.pid').read_text(encoding='ascii').split()
+        if WINDOWS:
+            pid, stamp = map(int, numbers)
+        else:
+            pid, = map(int, numbers)
+            stamp = 0
+        return pid, (folder / 'instance').read_text(encoding='ascii').strip(), stamp
     except (FileNotFoundError, ValueError):
-        return 0, ''
+        return 0, '', 0
 
 
 def open_menu(args, url):
-    print(url, flush=True)
+    if sys.stdout is not None:
+        print(url, flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     return 0
@@ -120,10 +201,10 @@ def open_menu(args, url):
 
 def manage(args, folder):
     pidfile, identity, log = (folder / name for name in ('server.pid', 'instance', 'server.log'))
-    pid, token = instance_process(folder)
-    running = owned_entry(pid, token)
+    pid, token, stamp = instance_process(folder)
+    running = owned_entry(pid, token, stamp)
     if args.action == 'stop':
-        if running and not stop(pid, token):
+        if running and not stop(folder, pid, token, stamp):
             sys.exit(f'Shutdown timed out; check {log}')
         print(f'{args.name}: stopped' if running else f'{args.name}: not running')
         return 0
@@ -131,7 +212,8 @@ def manage(args, folder):
         url = endpoint(folder, token)
         if args.action == 'launcher':
             if args.hardware_bind or args.gc_target or args.gc_team_interface:
-                sys.exit('Stop the launcher before changing network settings: ./launcher/arena-server stop --name launcher')
+                entry = 'Arena.exe' if WINDOWS else './launcher/arena-server'
+                sys.exit(f'Stop the launcher before changing network settings: {entry} stop --name launcher')
             if not url:
                 sys.exit(f'Arena is not ready; check {log}')
             return open_menu(args, url)
@@ -144,12 +226,7 @@ def manage(args, folder):
         return 3
     # A clean checkout may need to compile the controller before the server can
     # get to its own readiness deadline.
-    try:
-        gc_binary = subprocess.check_output(
-            [ROOT / 'tools/build_game_controller.sh', '--ensure'], text=True,
-        ).strip()
-    except subprocess.CalledProcessError:
-        sys.exit('Could not prepare the official GameController.')
+    gc_binary = prepare_gc()
     # Defer cancellation until the detached helper has registered the PID.
     cancelled = False
 
@@ -160,23 +237,25 @@ def manage(args, folder):
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
     token = uuid.uuid4().hex
-    identity.write_text(token)
-    subprocess.run([sys.executable, LAUNCHER / '_detached_launch.py', '--cwd', ROOT,
-                    '--log-file', log, '--pid-file', pidfile, '--', *command(args),
-                    f'--server-id={token}'], check=True, start_new_session=True,
-                   env={**os.environ, 'EFC_SERVER_READY': str(folder / 'ready'),
-                        'EFC_ARENA_GC_BINARY': gc_binary})
-    pid = int(pidfile.read_text())
+    identity.write_text(token, encoding='ascii')
+    flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if WINDOWS else {'start_new_session': True}
+    subprocess.run(
+        [sys.executable, LAUNCHER / '_detached_launch.py', '--cwd', ROOT,
+         '--log-file', log, '--pid-file', pidfile, '--', *command(args), f'--server-id={token}'],
+        check=True, **flags,
+        env={**os.environ, 'EFC_SERVER_READY': str(folder / 'ready'), 'EFC_ARENA_GC_BINARY': gc_binary},
+    )
+    pid, token, stamp = instance_process(folder)
     deadline = time.monotonic() + 30
-    while not cancelled and time.monotonic() < deadline and owned_entry(pid, token):
+    while not cancelled and time.monotonic() < deadline and owned_entry(pid, token, stamp):
         url = endpoint(folder, token)
-        if url and not cancelled and owned_entry(pid, token):
+        if url and not cancelled and owned_entry(pid, token, stamp):
             if args.action == 'launcher':
                 return open_menu(args, url)
             print(f'{args.name}: ready (pid {pid})\nArena: {url}\nLog: {log}')
             return 0
         time.sleep(.15)
-    if not stop(pid, token):
+    if not stop(folder, pid, token, stamp):
         sys.exit(f'Start and shutdown timed out; check {log}')
     if cancelled:
         sys.exit('Start cancelled')
@@ -187,28 +266,37 @@ def main():
     args = arguments()
     if sys.platform == 'darwin':
         os.environ['PATH'] = os.pathsep.join((os.environ.get('PATH', os.defpath), str(Path.home() / '.docker/bin')))
-    if args.action == 'run':
-        os.environ['EFC_ARENA_GC_BINARY'] = subprocess.check_output(
-            [ROOT / 'tools/build_game_controller.sh', '--ensure'], text=True,
-        ).strip()
-        cmd = command(args)
-        os.chdir(ROOT)
-        os.execv(cmd[0], cmd)
-    os.umask(0o077)
+    if not WINDOWS and args.action != 'run':
+        os.umask(0o077)
     name = LAUNCHER_INSTANCE if args.action == 'launcher' else args.name
+    use_desktop_port = WINDOWS or args.action == 'launcher' or (name == LAUNCHER_INSTANCE and sys.platform == 'darwin')
+    port_text = os.environ.get('EFC_ARENA_PORT') if use_desktop_port else None
+    try:
+        port = int(port_text) if port_text is not None else 0
+    except ValueError:
+        sys.exit('Invalid EFC_ARENA_PORT')
+    if not 0 <= port <= 65535:
+        sys.exit('Invalid EFC_ARENA_PORT')
     if name == LAUNCHER_INSTANCE and sys.platform == 'darwin':
-        port = os.environ.get('EFC_ARENA_PORT')
-        runtime = 'runtime' if port in (None, '8799') else f'runtime-{int(port)}'
+        runtime = 'runtime' if port_text is None or port == 8799 else f'runtime-{port}'
         os.environ.setdefault('ROBOCUP_RUN_DIR', str(Path.home() / 'Library/Application Support/EFC Arena' / runtime))
-    folder = Path(os.environ.get('ROBOCUP_RUN_DIR') or ROOT / 'logs').resolve() / 'servers' / name
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / 'lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    if WINDOWS and 'ROBOCUP_RUN_DIR' not in os.environ:
+        local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+        runtime = f'runtime-{port}' if port else 'runtime'
+        os.environ['ROBOCUP_RUN_DIR'] = str(local / 'EFC Arena' / runtime)
+    if args.action == 'run':
+        os.environ['EFC_ARENA_GC_BINARY'] = prepare_gc()
+        os.chdir(ROOT)
+        if WINDOWS:
+            from desktop import main as run_desktop
+
+            return run_desktop(desktop_args(args))
+        cmd = command(args)
+        os.execv(cmd[0], cmd)
+    folder = instance_folder(name)
+    with instance_lock(folder):
         if args.action == 'launcher':
-            args.name = name
-            args.port = int(os.environ.get('EFC_ARENA_PORT', '0'))
-            if not 0 <= args.port <= 65535:
-                sys.exit('Invalid EFC_ARENA_PORT')
+            args.name, args.port = name, port
         return manage(args, folder)
 
 

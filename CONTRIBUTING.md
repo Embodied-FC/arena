@@ -48,7 +48,7 @@ python -m pytest -q tests/launcher/test_mixed_hardware_match.py -k test_mixed_ma
 
 ## 构建便携发行包
 
-`tools/package_release.py` 复用主机归档的文件清单，只接受独立的运行时、依赖、裁判和许可目录。用干净检出构建，不要传本机开发环境。0.3.0 的构建输入如下：
+`tools/package_release.py` 复用主机归档的文件清单，只接受独立的运行时、依赖、裁判和许可目录。用干净检出构建，不要传本机开发环境。macOS 和 Linux 的构建输入如下：
 
 - `--python`：用 `uv python install --no-bin --install-dir DIR` 安装目标平台的 CPython 3.11.17，传包含 `bin/python3.11` 的目录。`--python-notices` 指向对应 python-build-standalone 20261021 完整发行档中的 `python/licenses/`。
 - `--deps`：把目标平台的 `msgpack==1.2.4`、`pyyaml==6.0.5`、`mujoco-core==4.2.0`、`websockets==17.4` 和 `numpy==2.4.6` 的 CPython 3.11 wheel 解压到同一空目录。macOS 选 NumPy 的 `macosx_14_0_arm64` wheel。Linux 在目标架构的 Debian 12 环境用 `python -m pip wheel --no-deps --no-binary=numpy -Csetup-args=-Dblas=none -Csetup-args=-Dlapack=none -Csetup-args=-Dallow-noblas=true -Csetup-args=-Dcpu-dispatch=none numpy==2.4.6` 构建，不捆绑额外 Fortran 运行库。
@@ -56,6 +56,12 @@ python -m pytest -q tests/launcher/test_mixed_hardware_match.py -k test_mixed_ma
 - macOS 还要传 `--mac-gc`（`./tools/build_game_controller.sh` 的输出路径）和 `--mac-notice`（Rust 的 `COPYRIGHT-library.html`），Linux ARM64 裁判供 Docker 使用。
 
 运行 `python3 tools/package_release.py arena.tar.gz` 并附上以上参数。解压后核对 `SHA256SUMS` 和文件清单，在没有开发环境的机器上用 `./arena launcher --no-browser` 检查空库启动，再按[双席实验](docs/zh/quickstart.md)从包外接入测试机体和客户端，核对赛果与回放。发行包中不应出现测试机体、比赛记录、凭据或构建机路径。
+
+### Windows x64 构建和验收
+
+完整步骤见 `.github/workflows/windows.yml`。在 Windows x64 的干净检出下，用 Rust MSVC 编译 `tools/arena_windows.rs` 和锁定依赖的 `gc/`。将 `Arena.exe`、`arena-gc.exe`、Rust `COPYRIGHT-library.html` 和工作流列出的四个 Visual Studio x64 可再发行 CRT 文件置于 `windows-inputs`。用 Python 3.14+ 运行 `python tools/package_windows.py arena-windows-amd64.zip --inputs windows-inputs`。脚本校验下载摘要，使用嵌入式 CPython 3.13、五个 Windows wheel 和 OpenSSL。Docker 用的静态 Linux x64 GC 来自固定摘要的 0.3.0 发行包；`gc/` 有变化时须重新构建并更新来源、摘要和 Git 树标识。
+
+用独立的 Python 3.13 测试环境在源码目录执行 `python tests/launcher/windows_release.py path/to/arena-host`。它会从测试机体库连接解压后的 `Arena.exe`，验证身份隔离、两半场、裁判报文、归档、离线回放和停止。受管比赛另外在运行 Linux 容器的 Windows Docker Desktop 上验收，按场次标签确认容器与网络已清理。
 
 ## 修改边界
 

@@ -244,6 +244,13 @@ def _append_goal_frames(worldbody: ET.Element, field: FieldDimensions) -> None:
         )
 
 
+def _asset_path(path: Path, base: Path) -> str:
+    try:
+        return os.path.relpath(path, base)
+    except ValueError:  # Windows paths on different drives cannot be relative.
+        return str(path.resolve())
+
+
 def dress_pitch(root: ET.Element, field: FieldDimensions, art_dir: Path, output_dir: Path) -> None:
     asset = root.find("asset")
     world = root.find("worldbody")
@@ -257,7 +264,7 @@ def dress_pitch(root: ET.Element, field: FieldDimensions, art_dir: Path, output_
         if item.tag == "light" or (item.tag == "geom" and item.get("name") in {"ground", "floor"}):
             world.remove(item)
 
-    compiler.set("texturedir", os.path.relpath(art_dir, output_dir))
+    compiler.set("texturedir", _asset_path(art_dir, output_dir))
     for name in ("turf", "surround", "football", "seating"):
         ET.SubElement(asset, "texture", name=name, type="2d", file=f"{name}.png")
     pitch_x = max(field.outer_length / 2, field.half_length + field.goal_depth + field.goal_post_radius)
@@ -290,7 +297,7 @@ def dress_pitch(root: ET.Element, field: FieldDimensions, art_dir: Path, output_
 
     depth, width, height = field.goal_depth, field.goal_width/2 + field.goal_post_radius, field.goal_height
     mesh_dir = output_dir / compiler.get("meshdir", "")
-    ET.SubElement(asset, "mesh", name="goal_net", file=os.path.relpath(art_dir / "net.obj", mesh_dir),
+    ET.SubElement(asset, "mesh", name="goal_net", file=_asset_path(art_dir / "net.obj", mesh_dir),
                   scale=f"{depth:g} {width:g} {height:g}", inertia="shell")
     for side, quat in ((1, "1 0 0 0"), (-1, "0 0 0 1")):
         ET.SubElement(world, "geom", type="mesh", mesh="goal_net", pos=f"{side*field.half_length:g} 0 0",
@@ -300,7 +307,7 @@ def dress_pitch(root: ET.Element, field: FieldDimensions, art_dir: Path, output_
     stadium = field.full_stands
     # Fit four 8.56 m sections between the two end banks (two on a small pitch).
     scale = min(1, pitch_x / .72 / (8.56 * (2 if stadium else 1)))
-    ET.SubElement(asset, "mesh", name="terrace", file=os.path.relpath(art_dir / "stand.obj", mesh_dir),
+    ET.SubElement(asset, "mesh", name="terrace", file=_asset_path(art_dir / "stand.obj", mesh_dir),
                   scale=f"{scale:g} {scale:g} {scale:g}", inertia="shell")
     banks = [(0, pitch_y/.70, 2)]
     if stadium:

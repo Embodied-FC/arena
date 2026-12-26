@@ -24,7 +24,7 @@ exec "$root/.venv/bin/python" "$root/launcher/arena-server" "$@"
 """
 
 DOCKERFILE = b"""FROM scratch
-COPY arena-gc /usr/local/bin/arena-gc
+COPY --chmod=755 arena-gc /usr/local/bin/arena-gc
 COPY LICENSE THIRD_PARTY_NOTICES.txt /usr/share/doc/arena-gc/
 COPY notices/ /usr/share/doc/arena-gc/notices/
 USER 65532:65532
@@ -77,8 +77,8 @@ for key, value in build_time_vars.items():
             yield f".venv/{dest}/{rel.as_posix()}", data
 
 
-def release_files(args):
-    for name, data in sources(args.mac_gc or args.linux_gc, None):
+def host_files(gc_binary):
+    for name, data in sources(gc_binary, None):
         if name.startswith(("tests/", "examples/", "docs/")) or name in {
             "tools/build_batch_pd.sh", "efc_arena/core/backends/mujoco/batch_pd.c", "requirements/hardware.txt",
         }:
@@ -87,8 +87,12 @@ def release_files(args):
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     yield "VERSION", f"{version}\n".encode()
     yield "README.md", source_bytes(ROOT / "docs/BINARY.md")
-    yield "arena", ENTRY
     yield "gc/Dockerfile", DOCKERFILE
+
+
+def release_files(args):
+    yield from host_files(args.mac_gc or args.linux_gc)
+    yield "arena", ENTRY
     yield "gc/arena-gc", args.linux_gc.read_bytes()
     for prefix in ("RUST-", "MUSL-", "GCC-"):
         notices = sorted(args.gc_notices.glob(prefix + "*"))

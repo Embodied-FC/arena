@@ -39,3 +39,35 @@ def test_rgbd_upload_is_private_exact_length_and_single_use():
         finally:
             page.shutdown()
             thread.join()
+
+
+def test_pipe_operation_survives_a_poll_timeout():
+    from threading import Event
+    import pytest
+    from efc_arena.server.rgbd import _Browser
+
+    browser = _Browser.__new__(_Browser)
+    browser.stop = Event()
+    ready = Event()
+    result = browser._start_pipe_operation(lambda: (ready.wait(), b"reply")[1])
+    with pytest.raises(TimeoutError):
+        browser._await_pipe_operation(result, monotonic() + .01)
+    ready.set()
+    assert browser._await_pipe_operation(result, monotonic() + 1) == b"reply"
+
+
+def test_private_browser_pipe_round_trip(tmp_path):
+    import pytest
+    from threading import Event
+    from efc_arena.server.rgbd import _Browser, find_rgbd_browser
+
+    try:
+        executable = find_rgbd_browser()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    browser = _Browser(executable, str(tmp_path), None, Event())
+    try:
+        assert browser._command("Browser.getVersion")["product"]
+    finally:
+        browser.close()
+        browser.close()

@@ -5,15 +5,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import secrets
 from selectors import DefaultSelector, EVENT_READ, EVENT_WRITE
 import shutil
 import signal
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic, sleep
@@ -51,6 +52,12 @@ def find_rgbd_browser() -> str:
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
     )
+    if os.name == "nt" and not override:
+        candidates = tuple(
+            str(Path(os.environ[root]) / path)
+            for root in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if root in os.environ
+            for path in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe")
+        ) + ("chrome.exe", "msedge.exe")
     for candidate in candidates:
         if executable := shutil.which(candidate):
             return str(Path(executable).absolute())
@@ -124,6 +131,20 @@ class _CameraRequest(BaseHTTPRequestHandler):
             return False
         return True
 
+    def send_error(self, code, message=None, explain=None):
+        # Closing a Windows socket with unread request bytes resets the connection,
+        # hiding the error response. Drain only small, bounded request bodies;
+        # sockets have a two-second timeout and large/streaming uploads are refused.
+        headers = getattr(self, "headers", {})
+        length = headers.get("Content-Length", "")
+        if (self.command == "POST" and "Transfer-Encoding" not in headers
+                and len(length) <= 5 and length.isascii() and length.isdecimal() and int(length) <= 65536):
+            try:
+                self.rfile.read(int(length))
+            except (OSError, ValueError):
+                pass
+        super().send_error(code, message, explain)
+
     def _asset(self, body: bytes, kind: str, *, compressed: bool = False):
         self.send_response(200)
         self.send_header("Content-Type", kind)
@@ -172,7 +193,11 @@ class _CameraRequest(BaseHTTPRequestHandler):
 
 
 def _private_pipe() -> tuple[int, int]:
-    # Chrome's pipe transport uses descriptors 3 (read) and 4 (write).
+    # Chrome's POSIX transport uses descriptors 3 (read) and 4 (write).
+    if os.name == "nt":
+        return os.pipe()
+    import fcntl
+
     left, right = os.pipe()
     try:
         read = fcntl.fcntl(left, fcntl.F_DUPFD_CLOEXEC, 5)
@@ -198,7 +223,9 @@ class _Browser:
         self._cursor = 0
         self._load = False
         self._pid: int | None = None
-        self._selector = DefaultSelector()
+        self._selector = DefaultSelector() if os.name != "nt" else None
+        self._process: subprocess.Popen | None = None
+        self._pending_read: Queue | None = None
         self._read, self._write = -1, -1
         try:
             to_child, self._write = _private_pipe()
@@ -211,31 +238,65 @@ class _Browser:
                         "HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY",
                         "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS",
                     ) if key in os.environ}
-                    self._pid = os.posix_spawn(executable, [
-                        executable, "--headless", "--remote-debugging-pipe", f"--user-data-dir={profile}",
+                    args = [
+                        executable, "--headless", f"--user-data-dir={profile}",
                         "--no-first-run", "--no-default-browser-check", "--disable-extensions",
                         "--disable-background-networking", "--disable-component-update", "--disable-sync",
                         "--disable-breakpad", "--disable-crash-reporter", "--no-proxy-server",
                         "--enable-unsafe-swiftshader", "--disable-dev-shm-usage", "about:blank",
-                    ], env, file_actions=[
-                        (os.POSIX_SPAWN_DUP2, to_child, 3), (os.POSIX_SPAWN_DUP2, from_child, 4),
-                        *((os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_WRONLY, 0) for fd in (1, 2)),
-                    ])
+                    ]
+                    if os.name == "nt":
+                        import msvcrt
+
+                        handles = [msvcrt.get_osfhandle(fd) for fd in (to_child, from_child)]
+                        for handle in handles:
+                            os.set_handle_inheritable(handle, True)
+                        startup = subprocess.STARTUPINFO()
+                        startup.lpAttributeList = {"handle_list": handles}
+                        for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA",
+                                    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"):
+                            if key in os.environ:
+                                env[key] = os.environ[key]
+                        args.insert(1, f"--remote-debugging-io-pipes={handles[0]},{handles[1]}")
+                        args.insert(1, "--remote-debugging-pipe")
+                        self._process = subprocess.Popen(args, env=env, startupinfo=startup,
+                                                         close_fds=True, stdout=subprocess.DEVNULL,
+                                                         stderr=subprocess.DEVNULL)
+                    else:
+                        args.insert(1, "--remote-debugging-pipe")
+                        self._pid = os.posix_spawn(executable, args, env, file_actions=[
+                            (os.POSIX_SPAWN_DUP2, to_child, 3), (os.POSIX_SPAWN_DUP2, from_child, 4),
+                            *((os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_WRONLY, 0) for fd in (1, 2)),
+                        ])
                 finally:
                     os.close(from_child)
             finally:
                 os.close(to_child)
-            for fd in (self._read, self._write):
-                os.set_blocking(fd, False)
+            if os.name != "nt":
+                for fd in (self._read, self._write):
+                    os.set_blocking(fd, False)
         except BaseException:
             self.close()
             raise
 
     def close(self) -> None:
-        for fd in (self._read, self._write):
+        if self._process is not None:
+            # Terminating first unblocks any Windows CRT pipe read/write before
+            # closing its descriptor; Windows selectors cannot poll pipes.
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+            self._process = None
+        for name in ("_read", "_write"):
+            fd = getattr(self, name)
             if fd >= 0:
                 os.close(fd)
-        self._selector.close()
+                setattr(self, name, -1)
+        if self._selector is not None:
+            self._selector.close()
         if self._pid is not None:
             # Chrome exits when its debugger pipe closes; bound teardown if it
             # is hung in browser startup or GPU work.
@@ -268,6 +329,34 @@ class _Browser:
         finally:
             self._selector.unregister(fd)
 
+    @staticmethod
+    def _start_pipe_operation(operation, *args) -> Queue:
+        result = Queue(maxsize=1)
+
+        def run():
+            try:
+                result.put((operation(*args), None))
+            except BaseException as exc:
+                result.put((None, exc))
+
+        Thread(target=run, name="rgbd-pipe", daemon=True).start()
+        return result
+
+    def _await_pipe_operation(self, result: Queue, deadline: float):
+        while True:
+            if self.stop.is_set():
+                raise InterruptedError("RGB-D renderer stopped")
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Chrome did not respond to the RGB-D renderer")
+            try:
+                value, error = result.get(timeout=min(remaining, 0.1))
+            except Empty:
+                continue
+            if error is not None:
+                raise error
+            return value
+
     def _send(self, method: str, params: dict, deadline: float) -> int:
         self._seq += 1
         sequence = self._seq
@@ -276,15 +365,26 @@ class _Browser:
             request["sessionId"] = self.session
         wire = memoryview(json.dumps(request, separators=(",", ":"), allow_nan=False).encode() + b"\0")
         while wire:
-            self._io(self._write, EVENT_WRITE, deadline)
-            wire = wire[os.write(self._write, wire):]
+            if os.name == "nt":
+                result = self._start_pipe_operation(os.write, self._write, bytes(wire))
+                written = self._await_pipe_operation(result, deadline)
+            else:
+                self._io(self._write, EVENT_WRITE, deadline)
+                written = os.write(self._write, wire)
+            wire = wire[written:]
         return sequence
 
     def _recv(self, deadline: float) -> dict:
         while (end := self._buffer.find(b"\0", self._cursor)) == -1:
             self._cursor = len(self._buffer)
-            self._io(self._read, EVENT_READ, deadline)
-            data = os.read(self._read, 1 << 20)
+            if os.name == "nt":
+                if self._pending_read is None:
+                    self._pending_read = self._start_pipe_operation(os.read, self._read, 1 << 20)
+                data = self._await_pipe_operation(self._pending_read, deadline)
+                self._pending_read = None
+            else:
+                self._io(self._read, EVENT_READ, deadline)
+                data = os.read(self._read, 1 << 20)
             if not data:
                 raise RuntimeError("Chrome closed its RGB-D pipe; check the host browser and sandbox")
             self._buffer.extend(data)

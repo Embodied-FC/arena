@@ -96,6 +96,30 @@ def test_desktop_menu_reopens_and_round_trips_files(install):
     assert launch().stdout.strip() == first.stdout.strip()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows instance records include a creation time")
+def test_windows_instance_stamp_does_not_stop_an_unrelated_process(install):
+    from launcher._windows_process import process_stamp
+
+    stopped = subprocess.run([*COMMAND, "stop", "--name", "launcher"], env=install, check=True)
+    assert stopped.returncode == 0
+    run = Path(install["ROBOCUP_RUN_DIR"]) / "servers" / "launcher"
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        stamp = process_stamp(other.pid)
+        assert stamp
+        (run / "server.pid").write_text(f"{other.pid} {stamp - 1}\n", encoding="ascii")
+        (run / "instance").write_text("1" * 32, encoding="ascii")
+        state = subprocess.run([*COMMAND, "status", "--name", "launcher"], env=install, capture_output=True,
+                               text=True, timeout=10)
+        assert state.returncode == 3 and "not running" in state.stdout
+        subprocess.run([*COMMAND, "stop", "--name", "launcher"], env=install, timeout=10, check=True)
+        assert other.poll() is None
+        assert not list(run.glob("stop-*"))
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_launcher_api_checks_origin_and_launch_capability():
     with ThreadingHTTPServer(("127.0.0.1", 0), LauncherHandler) as server:
         server.token = b"a-valid-token"
@@ -159,7 +183,9 @@ def test_external_credentials_are_scoped_to_the_live_seat(tmp_path, monkeypatch)
         assert config["roster"] == roster and config["duration_s"] == 30
         assert not runner.start.call_args.kwargs
         identity = factory.call_args.kwargs["identity_dir"]
-        assert identity.is_dir() and identity.stat().st_mode & 0o777 == 0o700
+        from efc_arena.private_paths import require_private
+
+        require_private(identity, directory=True)
         assert launcher.snapshot()["endpoints"] == current["endpoints"]
         blue = launcher.seat_bundle("blue_1")
         with ZipFile(BytesIO(blue)) as bundle:
@@ -190,11 +216,14 @@ def test_docker_health_distinguishes_missing_stopped_and_remote(monkeypatch):
     monkeypatch.setattr(desktop.shutil, "which", lambda name: None)
     assert desktop.docker_health()["state"] == "missing"
     monkeypatch.setattr(desktop.shutil, "which", lambda name: "/usr/bin/docker")
-    results = [(0, "unix:///var/run/docker.sock"), (1, b"")]
-    monkeypatch.setattr(desktop.subprocess, "run", lambda *args, **kwargs: Mock(**dict(zip(("returncode", "stdout"), results.pop(0)))))
+    local = "npipe:////./pipe/dockerDesktopLinuxEngine" if sys.platform == "win32" else "unix:///var/run/docker.sock"
+    results = [(0, local.encode()), (1, b"")]
+    monkeypatch.setattr(desktop.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, *results.pop(0), stderr=b""))
     assert desktop.docker_health()["state"] == "offline"
     monkeypatch.setenv("DOCKER_HOST", "ssh://another-host")
     assert desktop.docker_health()["state"] == "remote"
-    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
-    results.append((0, b"29.1.0"))
+    monkeypatch.setenv("DOCKER_HOST", local)
+    results.append((0, b"windows"))
+    assert desktop.docker_health()["state"] == "unsupported"
+    results.append((0, b"linux"))
     assert desktop.docker_health()["state"] == "ready"

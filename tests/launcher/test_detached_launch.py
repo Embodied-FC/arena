@@ -1,5 +1,4 @@
 import errno
-import fcntl
 import os
 from pathlib import Path
 import signal
@@ -33,7 +32,9 @@ def test_invalid_pid_target_prevents_launch(tmp_path):
     assert pid_path.is_dir()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="exercises POSIX fork and process groups")
 def test_failed_pid_publication_preserves_old_pid_and_kills_group(tmp_path, monkeypatch):
+    import fcntl
     import runpy
 
     pid_path = tmp_path / "service.pid"

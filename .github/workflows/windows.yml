@@ -1,0 +1,64 @@
+name: Windows portable host
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Compile the Windows host and referee
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $inputs = New-Item -ItemType Directory windows-inputs
+          $env:RUSTFLAGS = '-C target-feature=+crt-static -C strip=symbols --remap-path-prefix=' + $pwd + '=/arena --remap-path-prefix=' + $env:USERPROFILE + '=/.build'
+          cargo build --locked --manifest-path gc/Cargo.toml --release --bin arena-gc --target x86_64-pc-windows-msvc
+          Copy-Item gc/target/x86_64-pc-windows-msvc/release/arena-gc.exe $inputs
+          rustc --edition 2021 -C target-feature=+crt-static -C strip=symbols -O tools/arena_windows.rs -o windows-inputs/Arena.exe
+          Copy-Item "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" $inputs
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-Item "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" | Sort-Object FullName | Select-Object -Last 1
+          foreach ($name in 'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            Copy-Item (Join-Path $crt.FullName $name) $inputs
+          }
+      - name: Package pinned runtime and verify extraction
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python tools/package_windows.py arena-windows-amd64.zip --inputs windows-inputs
+          Expand-Archive arena-windows-amd64.zip -DestinationPath 'Arena 测试'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test private control and play two halves with external synthetic seats
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install pytest numpy msgpack pyyaml mujoco-core
+          $env:EFC_ARENA_GC_BINARY = "$pwd/windows-inputs/arena-gc.exe"
+          python -m pytest -q tests/launcher/test_match_control.py tests/launcher/test_seat_identity.py tests/launcher/test_launcher_ui.py tests/core/test_rgbd_channel.py
+          python tests/launcher/windows_release.py 'Arena 测试/arena-host'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arena-windows-amd64
+          path: arena-windows-amd64.zip
+          compression-level: 0
+          if-no-files-found: error

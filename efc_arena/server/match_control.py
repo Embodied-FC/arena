@@ -12,11 +12,14 @@ import json
 import math
 import os
 from pathlib import Path
-from socketserver import UnixStreamServer
-import stat
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from typing import Any
+
+from ..private_paths import require_private
+
+if os.name != "nt":
+    from socketserver import UnixStreamServer
 
 
 CONTROL_ENV = (
@@ -101,7 +104,7 @@ def _artifacts(root: Path, entries: Mapping[str, str | Path]) -> list[dict]:
 
 
 def _publish_result(root: Path, result: dict) -> None:
-    """Publish the same immutable result available on the control socket."""
+    """Publish the same immutable result available on the control channel."""
     staged = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, delete=False) as stream:
@@ -116,7 +119,7 @@ def _publish_result(root: Path, result: dict) -> None:
 class MatchControl:
     """The worker can request a transition; only the Arena runner can apply it.
 
-    The control socket and its receipt cache live for this attempt only.
+    The control channel and its receipt cache live for this attempt only.
     Launchers publish actual GC and connection state from their match thread.
     """
 
@@ -141,6 +144,7 @@ class MatchControl:
         }
         self._server: UnixStreamServer | None = None
         self._thread: Thread | None = None
+        self._pipe = None
 
     @classmethod
     def from_environment(cls, env: Mapping[str, str] | None = None) -> MatchControl | None:
@@ -154,10 +158,15 @@ class MatchControl:
         return cls(Path(directory), match_id, attempt_id, token)
 
     def __enter__(self) -> MatchControl:
-        info = self.directory.lstat()
-        if not (self.directory.is_absolute() and stat.S_ISDIR(info.st_mode)
-                and info.st_uid == os.geteuid() and not info.st_mode & 0o077):
+        if not self.directory.is_absolute():
             raise ValueError("Match control directory must be absolute, private, and owned by the runner")
+        require_private(self.directory, directory=True, exact=False)
+        if os.name == "nt":
+            from .._windows_match_pipe import MatchPipe
+
+            token = self._token.removeprefix(b"Bearer ").decode("ascii")
+            self._pipe = MatchPipe(self._snapshot["attempt_id"], token, self._pipe_reply)
+            return self
         if len(os.fsencode(self.path)) > 103:
             raise ValueError("Match control socket path is too long; use a short temporary directory")
         self._server = UnixStreamServer(os.fspath(self.path), _ControlHandler)
@@ -173,12 +182,31 @@ class MatchControl:
                 reason = (str(exc) or type(exc).__name__) if exc is not None else "runner exited before completion"
                 self.fail(reason)
         finally:
+            if self._pipe is not None:
+                self._pipe.close()
+                self._pipe = None
             if self._server is not None:
                 self._server.shutdown()
                 self._server.server_close()
                 self.path.unlink(missing_ok=True)
                 self._server = None
                 self._thread = None
+
+    def _pipe_reply(self, data: bytes) -> bytes:
+        try:
+            try:
+                envelope = json.loads(data)
+                if not isinstance(envelope, dict) or envelope.keys() != {"authorization", "payload"}:
+                    raise ValueError("invalid request envelope")
+                authorization = envelope["authorization"]
+                if not isinstance(authorization, str) or not authorization.isascii():
+                    raise ValueError("invalid authorization")
+            except (ValueError, RecursionError) as exc:
+                raise MatchControlError("invalid_request", "expected a bounded JSON request") from exc
+            response, status = self.dispatch(envelope["payload"], authorization), 200
+        except MatchControlError as exc:
+            response, status = exc.payload(), _RESPONSE_STATUS[exc.code]
+        return _json({"status": status, "response": response}).encode("utf-8")
 
     @property
     def state(self) -> str:

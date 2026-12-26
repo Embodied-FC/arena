@@ -56,10 +56,17 @@ def write_json(path: Path, data) -> None:
 
 def write_private_json(path: Path, data, stack: ExitStack) -> None:
     staged = path.with_suffix(".tmp")
-    fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    payload = json.dumps(data, allow_nan=False).encode("utf-8")
+    if os.name == "nt":
+        from efc_arena.private_paths import private_write
+
+        private_write(staged, payload)
+    else:
+        fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, allow_nan=False)
+        if os.name != "nt":
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
         os.link(staged, path)
         stack.callback(path.unlink, missing_ok=True)
     finally:
@@ -600,7 +607,7 @@ def run_match(args, sim_root, control, *, auto_start: bool = False) -> None:
 
                 send_worker = HardwareSendWorker()
                 stack.callback(send_worker.close)
-            log = stack.enter_context((args.out / "physical_events.jsonl").open("x", buffering=1))
+            log = stack.enter_context((args.out / "physical_events.jsonl").open("x", buffering=1, encoding="utf-8"))
 
             def event(kind, **fields):
                 data = {
@@ -1011,6 +1018,10 @@ def _match_parser():
 
 
 def main() -> int:
+    if os.name == "nt":
+        from _windows_process import contain_children
+
+        contain_children()
     parser = _match_parser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sim-root", type=Path, default=Path(__file__).resolve().parents[1],

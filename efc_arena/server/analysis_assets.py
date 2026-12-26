@@ -15,7 +15,6 @@ _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 _PATH_PART = re.compile(r"[A-Za-z0-9_.-]+")
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _JSON_BYTES = 64 * 1024
 _MODEL_BYTES = 128 * 1024
 _MAX_JSON_DEPTH = 32
@@ -107,8 +106,42 @@ def validate_analysis_config(value, robot_ids):
 
 
 @contextmanager
+def _windows_asset(path, *, directory):
+    """Pin every path component without sharing delete access or following a reparse point."""
+    import _winapi
+    import msvcrt
+
+    reserved = os.path.isreserved(path) if hasattr(os.path, "isreserved") else path.is_reserved()
+    if reserved or path.name.endswith((".", " ")):
+        raise OSError("Invalid Windows asset path")
+    # OPEN_REPARSE_POINT | BACKUP_SEMANTICS allow checking junctions and directories.
+    flags = 0x00200000 | (0x02000000 if directory else 0)
+    share_read = 0x00000001  # FILE_SHARE_READ
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read,
+                                _winapi.NULL, _winapi.OPEN_EXISTING, flags, _winapi.NULL)
+    try:
+        info = path.lstat()
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or directory != stat.S_ISDIR(info.st_mode):
+            raise OSError("Unexpected asset file type")
+        if directory:
+            yield path
+        else:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            handle = None  # fd now owns the handle.
+            with os.fdopen(fd, "rb") as stream:
+                yield stream
+    finally:
+        if handle is not None:
+            _winapi.CloseHandle(handle)
+
+
+@contextmanager
 def _directory(name, parent=None):
-    fd = os.open(name, _DIR_FLAGS, dir_fd=parent)
+    if os.name == "nt":
+        with _windows_asset(parent / name if parent is not None else Path(name), directory=True) as path:
+            yield path
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         yield fd
     finally:
@@ -116,8 +149,12 @@ def _directory(name, parent=None):
 
 
 def _file(directory, name, limit):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    with os.fdopen(fd, "rb") as stream:
+    if os.name == "nt":
+        opened = _windows_asset(directory / name, directory=False)
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        opened = os.fdopen(fd, "rb")
+    with opened as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ValueError(f"Expected {name} as a regular file up to {limit // 1024} KiB")

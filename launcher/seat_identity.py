@@ -12,9 +12,13 @@ import re
 import secrets
 import shutil
 import ssl
-import stat
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from efc_arena.private_paths import private_mkdir, private_temporary_directory, private_write, require_private
 
 SERVER_NAME = "arena.local"
 _SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
@@ -52,21 +56,10 @@ def _seats(robot_ids: Iterable[str]) -> tuple[str, ...]:
     return ids
 
 
-def _private_dir(path: Path) -> None:
-    path.mkdir(mode=0o700)
-    path.chmod(0o700)
-
-
-def _private_write(path: Path, data: bytes) -> None:
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(data)
-
-
 def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
     """Create a fresh private directory; hand out only the matching clients/<seat>."""
     ids = _seats(robot_ids)
-    openssl = shutil.which("openssl")
+    openssl = os.environ.get("EFC_ARENA_OPENSSL") or shutil.which("openssl")
     if openssl is None:
         raise RuntimeError("Issuing hardware seat identities requires openssl on PATH")
 
@@ -80,7 +73,7 @@ def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
             raise RuntimeError(f"openssl {args[0]} failed: {exc.stderr.decode(errors='replace').strip()}") from exc
 
     def key(path: Path) -> None:
-        _private_write(path, run(
+        private_write(path, run(
             "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
             "-pkeyopt", "ec_param_enc:named_curve",
         ))
@@ -89,23 +82,22 @@ def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
         return f"0x{secrets.randbits(127) | (1 << 127):x}"
 
     directory = Path(directory)
-    directory.mkdir(mode=0o700)
+    private_mkdir(directory)
     try:
-        directory.chmod(0o700)
         host, clients = directory / "server", directory / "clients"
-        _private_dir(host)
-        _private_dir(clients)
+        private_mkdir(host)
+        private_mkdir(clients)
         pins = {}
-        with TemporaryDirectory(prefix=".issuing-", dir=directory) as staging:
-            config, ca_key = Path(staging) / "openssl.cnf", Path(staging) / "ca-key.pem"
-            _private_write(config, _OPENSSL_CONFIG.encode("ascii"))
+        with private_temporary_directory(prefix=".issuing-", dir=directory) as staging:
+            config, ca_key = staging / "openssl.cnf", staging / "ca-key.pem"
+            private_write(config, _OPENSSL_CONFIG.encode("ascii"))
             key(ca_key)
             ca = run(
                 "req", "-new", "-x509", "-sha256", "-days", "1", "-set_serial", serial(),
                 "-config", config, "-extensions", "authority", "-key", ca_key,
                 "-subj", f"/CN=Arena match {secrets.token_hex(8)}",
             )
-            _private_write(host / "ca.pem", ca)
+            private_write(host / "ca.pem", ca)
 
             def leaf(folder: Path, subject: str, role: str) -> bytes:
                 private_key = folder / "key.pem"
@@ -117,27 +109,20 @@ def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
                     "-CA", host / "ca.pem", "-CAkey", ca_key, "-extfile", config, "-extensions", role,
                     data=csr,
                 )
-                _private_write(folder / "cert.pem", cert)
+                private_write(folder / "cert.pem", cert)
                 return cert
 
             leaf(host, SERVER_NAME, "server")
             for seat in ids:
                 folder = clients / seat
-                _private_dir(folder)
-                _private_write(folder / "ca.pem", ca)
+                private_mkdir(folder)
+                private_write(folder / "ca.pem", ca)
                 cert = leaf(folder, seat, "client")
                 pins[seat] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.decode("ascii"))).hexdigest()
-        _private_write(host / "client-pins.json", (json.dumps(pins, sort_keys=True) + "\n").encode("ascii"))
+        private_write(host / "client-pins.json", (json.dumps(pins, sort_keys=True) + "\n").encode("ascii"))
     except BaseException:
         shutil.rmtree(directory)
         raise
-
-
-def _require_private(path: Path, *, directory: bool = False) -> None:
-    info = path.lstat()
-    kind, mode = (stat.S_ISDIR, 0o700) if directory else (stat.S_ISREG, 0o600)
-    if not kind(info.st_mode) or stat.S_IMODE(info.st_mode) != mode or info.st_uid != os.geteuid():
-        raise ValueError(f"Hardware identity path must be owned by the host and private: {path}")
 
 
 def server_options(directory: Path | str, robot_ids: Iterable[str]) -> dict[str, dict[str, ssl.SSLContext | bytes]]:
@@ -146,10 +131,10 @@ def server_options(directory: Path | str, robot_ids: Iterable[str]) -> dict[str,
     directory = Path(directory)
     host = directory / "server"
     for folder in (directory, host):
-        _require_private(folder, directory=True)
+        require_private(folder, directory=True)
     ca, cert, key, pin_file = (host / name for name in ("ca.pem", "cert.pem", "key.pem", "client-pins.json"))
     for file in (ca, cert, key, pin_file):
-        _require_private(file)
+        require_private(file)
     pins = json.loads(pin_file.read_text(encoding="ascii"))
     if not isinstance(pins, dict) or set(pins) != set(ids):
         raise ValueError("Issued hardware identities do not match the selected seat roster")

@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from io import BufferedReader
 import json
 import os
-import select
+from queue import Empty, SimpleQueue
 import shutil
 import subprocess
-import time
 import weakref
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from typing import Any
 
 _ROOT = Path(__file__).resolve().parents[3]
-_SOURCE_BINARY = _ROOT / "gc" / "target" / "release" / "arena-gc"
+_BINARY_NAME = "arena-gc.exe" if os.name == "nt" else "arena-gc"
+_SOURCE_BINARY = _ROOT / "gc" / "target" / "release" / _BINARY_NAME
 _MAX_REPLY_BYTES = 1_048_576
 
 
@@ -24,10 +25,11 @@ def resolve_gc_binary(binary: Path | None = None) -> Path:
         return Path(binary)
     if override := os.environ.get("EFC_ARENA_GC_BINARY"):
         return Path(override)
-    for candidate in (_ROOT / "bin" / "arena-gc", _SOURCE_BINARY):
+    bundled = _ROOT / ("gc" if os.name == "nt" else "bin") / _BINARY_NAME
+    for candidate in (bundled, _SOURCE_BINARY):
         if candidate.is_file():
             return candidate
-    on_path = shutil.which("arena-gc")
+    on_path = shutil.which(_BINARY_NAME)
     return Path(on_path) if on_path else _SOURCE_BINARY
 
 
@@ -42,18 +44,41 @@ class GameControllerRejected(ValueError):
     """The rule authority declined a command and is still available."""
 
 
-def _close_process(process: subprocess.Popen) -> None:
-    if process.stdin is not None:
-        process.stdin.close()
+def _close_process(process: subprocess.Popen, send: SimpleQueue, io_thread: Thread) -> None:
     try:
+        if process.stdin is not None:
+            process.stdin.close()
         # The GC keeps its official sender alive for a final UDP heartbeat on EOF.
         process.wait(timeout=1.5)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
     finally:
-        if process.stdout is not None:
-            process.stdout.close()
+        send.put(None)
+        # A custom command could leave another process holding its pipes.
+        # Do not allow an out-of-contract child to block host cleanup.
+        io_thread.join(timeout=0.25)
+
+
+def _exchange(stdin, stdout, send, receive):
+    # Windows select works only with sockets. The I/O thread keeps anonymous
+    # pipes and the same bounded request time on every supported platform.
+    with BufferedReader(stdout) as stream:
+        while (raw := send.get()) is not None:
+            try:
+                remaining = memoryview(raw)
+                while remaining:
+                    sent = stdin.write(remaining)
+                    if not sent:
+                        raise OSError("could not send a complete GameController request")
+                    remaining = remaining[sent:]
+                reply = stream.readline(_MAX_REPLY_BYTES + 1)
+                if not reply.endswith(b"\n") or len(reply) > _MAX_REPLY_BYTES:
+                    raise OSError("missing or oversized GameController reply")
+            except (OSError, ValueError) as exc:
+                receive.put(exc)
+                return
+            receive.put(reply)
 
 
 class ControllerProcess:
@@ -75,29 +100,33 @@ class ControllerProcess:
             ) from exc
         self._id = 0
         self._lock = Lock()
-        self._reap = weakref.finalize(self, _close_process, self.process)
+        self._send, self._receive = SimpleQueue(), SimpleQueue()
+        io_thread = Thread(
+            target=_exchange, args=(self.process.stdin, self.process.stdout, self._send, self._receive),
+            daemon=True, name="official-gc-transport",
+        )
+        io_thread.start()
+        self._reap = weakref.finalize(self, _close_process, self.process, self._send, io_thread)
 
     def request(self, op: str, **params: Any) -> dict[str, Any]:
         with self._lock:
             if not self._reap.alive or self.process.poll() is not None:
                 raise GameControllerUnavailable("official GameController stopped")
             self._id += 1
-            assert self.process.stdin is not None and self.process.stdout is not None
             raw = json.dumps({"id": self._id, "op": op, **params}, allow_nan=False).encode() + b"\n"
-            deadline = time.monotonic() + 2.0
-            reply = bytearray()
+            self._send.put(raw)
             try:
-                self.process.stdin.write(raw)
-                while not reply.endswith(b"\n"):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
-                        raise GameControllerUnavailable(f"official GameController timed out during {op}")
-                    chunk = os.read(self.process.stdout.fileno(), 65_536)
-                    if not chunk or len(reply) + len(chunk) > _MAX_REPLY_BYTES:
-                        raise GameControllerUnavailable(f"official GameController interrupted during {op}")
-                    reply.extend(chunk)
+                reply = self._receive.get(timeout=2.0)
+                if isinstance(reply, Exception):
+                    raise reply
                 result = json.loads(reply)
+            except Empty as exc:
+                # A late reply cannot be mistaken for the next request.
+                self.process.kill()
+                self._reap()
+                raise GameControllerUnavailable(f"official GameController timed out during {op}") from exc
             except (OSError, ValueError) as exc:
+                self._reap()
                 raise GameControllerUnavailable(f"official GameController transport failed during {op}: {exc}") from exc
             if (
                 not isinstance(result, dict) or result.get("id") != self._id

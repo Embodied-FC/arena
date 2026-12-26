@@ -15,6 +15,10 @@ from urllib.parse import urlsplit
 
 import yaml
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from fleet import Fleet, FleetCleanupError, verify_images
 from match_control_client import MatchControl, MatchRequestError
 from match_roster import (
@@ -22,9 +26,6 @@ from match_roster import (
 )
 from hardware_match import describe_match, validate_replay_options
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 from efc_arena.server.analysis_assets import ANALYSIS_LIBRARY_ENV, load_analysis_plugin, validate_analysis_config
 from efc_arena.core.contracts.control import validate_command_cadence
 
@@ -322,7 +323,7 @@ class MatchRunner:
             out.mkdir(mode=0o700, parents=True, exist_ok=True)
             if any(path.name not in {"arena.log", "league-match.json", "fleet"} for path in out.iterdir()):
                 raise ValueError("Choose an empty match output directory")
-            with (out / "match.yaml").open("x") as stream:
+            with (out / "match.yaml").open("x", encoding="utf-8") as stream:
                 stream.write(self.export(config))
             with self._lock:
                 self._out = out
@@ -361,9 +362,10 @@ class MatchRunner:
         # A failed export must neither replace a sealed result nor publish partial HTML.
         with tempfile.TemporaryDirectory(dir=out) as staging, (out / "export.log").open("wb") as log:
             replay = Path(staging) / "replay.html"
-            cmd = [sys.executable, str(ROOT / "launcher/export_replay.py"),
+            cmd = [sys.executable, "-X", "utf8", str(ROOT / "launcher/export_replay.py"),
                    str(out / "match"), "--html", str(replay)]
-            with subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT) as export:
+            flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            with subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, **flags) as export:
                 deadline = time.monotonic() + 90
                 while export.poll() is None:
                     if self._stop.wait(0.2):
@@ -380,7 +382,7 @@ class MatchRunner:
     def _host(self, out, config, fleet=None):
         if self._stop.is_set():
             return
-        cmd = [sys.executable, "-u", str(ROOT / "launcher/hardware_match.py"),
+        cmd = [sys.executable, "-X", "utf8", "-u", str(ROOT / "launcher/hardware_match.py"),
                "--out", str(out / "match"), *match_options(config),
                "--view", "--observation-workers", "2", "--async-send", *self._host_args]
         if self._identity_dir is not None:
@@ -397,8 +399,10 @@ class MatchRunner:
             if env.get(key):
                 env[key] = str(Path(env[key]).absolute())
         with MatchControl.open(out.name) as control, (out / "host.log").open("wb") as log:
+            flags = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                     else {"start_new_session": True})
             process = subprocess.Popen(cmd, env=control.environment(env), cwd=ROOT, stdout=log,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+                                       stderr=subprocess.STDOUT, **flags)
             try:
                 self._supervise(out, control, process, bodies=config["roster"] if config["version"] == 3 else None,
                                 fleet=fleet, halves=config.get("halves", 2 if self._official_gc else 1))
@@ -488,6 +492,12 @@ class MatchRunner:
                 return
             except subprocess.TimeoutExpired:
                 pass
+        if os.name == "nt":
+            # The host owns a kill-on-close job, so reaping it also closes
+            # any GC and renderer processes that failed to exit normally.
+            process.kill()
+            process.wait()
+            return
         process.terminate()
         try:
             process.wait(timeout=10)
@@ -566,6 +576,13 @@ def main():
                          debug=args.debug, replay_from=args.replay_from, replay_time=args.replay_time,
                          official_gc=args.official_gc)
     cancelled = Event()
+    if os.name == "nt":
+        from _windows_process import contain_children, watch_console
+
+        contain_children()
+        watch_console(cancelled)
+        if cancelled.is_set():
+            return 130
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: cancelled.set())
     try:

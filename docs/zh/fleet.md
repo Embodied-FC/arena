@@ -4,9 +4,9 @@ Arena 可以为一场比赛启动官方 GameController 与各席机器人容器�
 
 ## 本机镜像比赛
 
-需要可运行 Linux 容器的本机 Docker、主机上可执行的 `openssl`、已安装的 Workshop 身体包，以及兼容本机架构的裁判和球员镜像。裁判默认镜像是 `efc/arena-gc:local`。从 Arena 根目录运行 `docker build -t efc/arena-gc:local gc` 构建，或设置 `EFC_ARENA_GC_IMAGE` 指向已有镜像。
+需要可运行 Linux 容器的本机 Docker、主机上可执行的 `openssl`（Windows 发行包内置）、已安装的 Workshop 身体包，以及兼容本机架构的裁判和球员镜像。裁判默认镜像是 `efc/arena-gc:local`。从 Arena 根目录运行 `docker build -t efc/arena-gc:local gc` 构建，或设置 `EFC_ARENA_GC_IMAGE` 指向已有镜像。
 
-每场比赛启动时，Arena 会固定本机 Docker 的 Unix 套接字。比赛中切换 Docker 上下文不会改变本场容器、网络和回收操作的目标。请保持原来的 Docker 服务运行至回收完成。
+每场比赛启动时，Arena 会固定本机 Docker 的 Unix 套接字或 Windows 本机命名管道。Windows 需将 Docker Desktop 切换到 Linux 容器模式。比赛中切换 Docker 上下文不会改变本场容器、网络和回收操作的目标。请保持原来的 Docker 服务运行至回收完成。
 
 参赛镜像需有启动命令及 `io.embodied-fc.arena.robot=1` 标签。让 Arena 解析实际镜像 ID：
 

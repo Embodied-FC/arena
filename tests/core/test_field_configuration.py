@@ -131,3 +131,20 @@ def test_extra_yaml_drives_match_physics_camera_and_referee(tmp_path, monkeypatc
         assert camera["paint_geom_ids"]
     finally:
         app.stop()
+
+
+def test_pitch_assets_use_absolute_paths_when_relative_paths_are_unavailable(tmp_path, monkeypatch):
+    from pathlib import Path
+    from efc_arena.core.field import geometry
+
+    def cross_drive(*args):
+        raise ValueError("paths are on different drives")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(geometry.os.path, "relpath", cross_drive)
+        xml = build_pitch_only_xml(STADIUM, tmp_path)
+    root = ET.parse(xml).getroot()
+    assert Path(root.find("compiler").get("texturedir")).is_absolute()
+    assert all(Path(mesh.get("file")).is_absolute() for mesh in root.findall("asset/mesh"))
+    mujoco = pytest.importorskip("mujoco")
+    assert mujoco.MjModel.from_xml_path(str(xml)).ngeom > 0

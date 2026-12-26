@@ -61,7 +61,7 @@ def install_body(
   </sensor>
 </mujoco>
 """
-    (root / "model.xml").write_text(model, encoding="utf-8")
+    (root / "model.xml").write_bytes(model.encode("utf-8"))
     version = "1.0.0"
     width, height = camera_size
     count = len(joint_names)

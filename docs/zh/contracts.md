@@ -7,7 +7,7 @@
 | 机器人程序 | 本场 `hardware_endpoints.json` 中本席的 TCP 地址；GC UDP 地址由启动方配置 | 读本席传感器、写本席关节目标；裁判报文另走 UDP |
 | 裁判 | `view.json` 中的 `referee_url`，手动执裁另有 `official_gc_url` | 按运行模式查看检查数据或调用合法裁判操作 |
 | 观众与监控工具 | `view.json` 中的 `watch_url` | [只读全场快照](api.md#watch-api)，与参赛感知分开 |
-| 本机比赛启动器或自定义 Worker | 子进程启动时指定目录下的 Unix 套接字 `control.sock` | 控制本次执行、读进度与结果 |
+| 本机比赛启动器或自定义 Worker | Unix 套接字 `control.sock` 或 Windows 本机命名管道 | 控制本次执行、读进度与结果 |
 
 ## Robot：席位、虚拟硬件和裁判报文
 
@@ -34,11 +34,13 @@ Arena 配置 v2 和 v3 使用每场每席的 mTLS 授权，消息仍是 `version
 
 | 变量 | 约束 |
 | --- | --- |
-| `EFC_MATCH_CONTROL_DIR` | 已创建的绝对目录，属于比赛子进程的用户，且组和其他用户无访问权限，例如 `mktemp -d /tmp/efc-match.XXXXXX`。`control.sock` 的完整路径上限为 103 字节。 |
+| `EFC_MATCH_CONTROL_DIR` | 已创建的绝对目录，属于比赛子进程的用户，且组和其他用户无访问权限，例如 `mktemp -d /tmp/efc-match.XXXXXX`。Unix 下 `control.sock` 的完整路径上限为 103 字节；Windows 使用当前账户独占的目录和管道。 |
 | `EFC_MATCH_ID`、`EFC_MATCH_ATTEMPT_ID` | 逻辑对局与本次执行的标识，各为不超过 128 字符的非空字符串。重试同一对局时换执行标识。 |
 | `EFC_MATCH_CONTROL_TOKEN` | 本次执行独有的 16–256 个无空白的可打印 ASCII 字符。 |
 
-服务只监听这个 Unix 套接字。使用 `POST /match`、`Authorization: Bearer <token>` 和 JSON 请求体（不超过 65,536 字节）。以下例子假定启动时用了 `fixture-42` 和 `run-2`：
+Windows 上用 `launcher/match_control_client.py` 的 `MatchControl.open()` 创建私有目录并通过 `environment()` 传递本次执行标识。`call()` 通过仅限本机当前账户的命名管道发送一次 UTF-8 JSON 消息，封装为 `{"authorization":"Bearer <token>","payload":{...}}`（含封装最多 65,536 字节），回复为 `{"status":200,"response":{...}}`。操作、请求标识、状态码和回执语义与 Unix 一致。两种传输都不开放 TCP 控制端口。
+
+Unix 下使用 `POST /match`、`Authorization: Bearer <token>` 和 JSON 请求体（不超过 65,536 字节）。以下例子假定启动时用了 `fixture-42` 和 `run-2`：
 
 ```sh
 curl -sS --unix-socket "$EFC_MATCH_CONTROL_DIR/control.sock" \
@@ -57,13 +59,13 @@ JSON
 | 操作 | 何时可调用 | 生效后的结果 |
 | --- | --- | --- |
 | `prepare` | 启动器已登记配置，且仍在 `preparing` 或 `ready`。可选 `configuration` 必须与启动器校验的实际配置相同 | 确认已有配置，立即返回 `applied: true`。不会创建或改配比赛，也不会在回执里返回配置。 |
-| `status` | 套接字打开期间 | 返回当前快照。用 `blockers`、`pending` 和 `last_operation` 判断进展。 |
+| `status` | 控制通道打开期间 | 返回当前快照。用 `blockers`、`pending` 和 `last_operation` 判断进展。 |
 | `start` | `ready` | 启动执行，进入 `running`。执行开赛前复查就绪条件；若使用手动裁判，仍可能等裁判推动 GC 阶段。 |
 | `pause` / `resume` | 分别为 `running` / `paused` | 在仿真步边界暂停或恢复执行；恢复若受阻则仍为 `paused`。 |
 | `cancel` | 任一非终态，附不超过 800 字符的非空 `reason` | 可取代仍待处理的 `start`、`pause` 或 `resume`；终止执行，释放本场资源，结果为 `cancelled`。 |
 | `result` | `finished`、`failed` 或 `cancelled` | 返回已封存的结果；运行中返回 `409 not_terminal`。 |
 
-`start`、`pause`、`resume`、`cancel` 的首个回执含 `accepted: true, applied: false`。继续查 `status`，用 `last_operation.request_id` 关联请求并检查 `applied`；`blockers` 解释未就绪原因，例如 `waiting_for_robot:blue_1`。`preparing → ready → running → finished` 是正常执行顺序，必要连接在开赛前丢失时可从 `ready` 回到 `preparing`。GC 的比赛阶段另行变化，第一次半场结束不会封存两半场赛果。Worker 不能通过该套接字改单场比分、罚停、GC 阶段或关节命令。
+`start`、`pause`、`resume`、`cancel` 的首个回执含 `accepted: true, applied: false`。继续查 `status`，用 `last_operation.request_id` 关联请求并检查 `applied`；`blockers` 解释未就绪原因，例如 `waiting_for_robot:blue_1`。`preparing → ready → running → finished` 是正常执行顺序，必要连接在开赛前丢失时可从 `ready` 回到 `preparing`。GC 的比赛阶段另行变化，第一次半场结束不会封存两半场赛果。Worker 不能通过该通道改单场比分、罚停、GC 阶段或关节命令。
 
 快照示例（字段节选）：
 
@@ -98,6 +100,6 @@ JSON
 
 JSON 错误体含 `error`、`message`，部分错误带 `snapshot`。终态结果含 `match_id`、`attempt_id`、`state`、`complete`、`configuration`、`teams`、`gc`、`half`、`sim_time_s`、`reason`、`artifacts`。`complete` 仅在成功结束（`finished`）为 `true`。每个产物含 `type`、相对结果文件所在目录的 `ref`、`size`（字节）、`sha256`。
 
-直接运行硬件主机时，若没有配置控制套接字，则本地就绪后自动发起启动，同样生成状态和结果。比赛子进程结束后从输出目录读取 `match_result.json`；正常退出会删除套接字。强制杀进程、早期启动失败或写出错误时可能没有结果文件。Worker 需要核对执行标识和产物完整性；执行租约、上传、排名与重赛由 League 管理。
+直接运行硬件主机时，若没有配置控制通道，则本地就绪后自动发起启动，同样生成状态和结果。比赛子进程结束后从输出目录读取 `match_result.json`；正常退出会关闭控制通道。强制杀进程、早期启动失败或写出错误时可能没有结果文件。Worker 需要核对执行标识和产物完整性；执行租约、上传、排名与重赛由 League 管理。
 
 源码：`efc_arena/server/match_control.py` 实现控制协议，`launcher/match_control_client.py` 实现本机客户端，`launcher/hardware_match.py` 复查就绪并封存赛果。

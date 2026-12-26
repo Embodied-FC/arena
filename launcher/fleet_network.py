@@ -10,6 +10,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import time
 from uuid import uuid4
@@ -67,30 +68,45 @@ def validate_network(config: object) -> dict[str, dict[str, float]]:
     return result
 
 
+def docker_executable() -> str:
+    if os.name == "nt":
+        # CreateProcess searches the working directory before PATH for bare names.
+        binary = shutil.which("docker.exe")
+        if not binary:
+            raise FileNotFoundError("Docker Desktop is not installed or not on PATH")
+        return binary
+    return "docker"
+
+
 def local_docker_host() -> str:
     """Resolve the local socket once; the selected context can change mid-match."""
     host = None if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST")
     if not host:
         host = docker("context", "inspect", "--format", '{{(index .Endpoints "docker").Host}}', timeout=5).stdout.strip()
-    if not re.fullmatch(r"unix:///[^\r\n]+", host):
+    if os.name == "nt":
+        if not re.fullmatch(r"npipe:////\./pipe/[a-zA-Z0-9_.-]+", host):
+            raise ValueError("Arena requires a local Docker Desktop named pipe")
+    elif not re.fullmatch(r"unix:///[^\r\n]+", host):
         raise ValueError("Arena requires a local Docker engine (Unix socket)")
     return host
 
 
 def docker(*args: str, script: str | None = None, timeout: float = 20, host: str | None = None,
             check: bool = True, cancelled: Callable[[], bool] | None = None) -> subprocess.CompletedProcess[str]:
-    argv = ["docker", *(["--host", host] if host else []), *args]
+    argv = [docker_executable(), *(["--host", host] if host else []), *args]
     _check_cancelled(cancelled)
+    # A text-mode pipe would rewrite the Linux helper's shell script to CRLF on Windows.
+    payload = script.encode("utf-8") if script is not None else None
     try:
         if not cancelled:
             result = subprocess.run(
-                argv, input=script, encoding="utf-8", errors="replace", capture_output=True, timeout=timeout,
+                argv, input=payload, capture_output=True, timeout=timeout,
             )
         else:
             deadline = time.monotonic() + timeout
             with subprocess.Popen(
                 argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                encoding="utf-8", errors="replace", start_new_session=True,
+                start_new_session=os.name != "nt",
             ) as process:
                 try:
                     while True:
@@ -99,13 +115,15 @@ def docker(*args: str, script: str | None = None, timeout: float = 20, host: str
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(argv, timeout)
                         try:
-                            out, err = process.communicate(script, timeout=min(remaining, 0.25))
+                            out, err = process.communicate(payload, timeout=min(remaining, 0.25))
                             result = subprocess.CompletedProcess(argv, process.returncode, out, err)
                             break
                         except subprocess.TimeoutExpired:
-                            script = None  # communicate has already buffered stdin.
+                            payload = None  # communicate has already buffered stdin.
                 finally:
-                    if process.poll() is None:
+                    if process.poll() is None and os.name == "nt":
+                        process.kill()
+                    elif process.poll() is None:
                         with suppress(ProcessLookupError):
                             os.killpg(process.pid, signal.SIGTERM)
                         try:
@@ -115,6 +133,8 @@ def docker(*args: str, script: str | None = None, timeout: float = 20, host: str
                                 os.killpg(process.pid, signal.SIGKILL)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Docker {args[0]} timed out") from exc
+    result = subprocess.CompletedProcess(argv, result.returncode, result.stdout.decode("utf-8", "replace"),
+                                         result.stderr.decode("utf-8", "replace"))
     if check and result.returncode:
         lines = (result.stderr or result.stdout).strip().splitlines()
         raise RuntimeError(f"Docker {args[0]}: {' '.join(lines[-8:]) or f'exit {result.returncode}'}")

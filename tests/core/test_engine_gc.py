@@ -2,10 +2,13 @@
 
 from contextlib import closing
 from dataclasses import replace
+import sys
+import time
 
 import pytest
 
 from efc_arena.core.arena import ArenaConfig, MatchEngine, RobotSpec
+from efc_arena.core.arena.gc_client import ControllerProcess, GameControllerUnavailable
 from efc_arena.core.contracts import AdminCommand, AdminVerb, MatchPhase
 
 ROBOTS = (RobotSpec("a", 1, 4), RobotSpec("b", 2, 17))
@@ -138,3 +141,14 @@ def test_gc_process_death_blocks_motion_and_close_reaps_process():
     engine.close()
     engine.close()
     assert process.poll() == 0
+
+
+def test_gc_timeout_reaps_a_sidecar_that_never_reads_its_pipe():
+    with closing(ControllerProcess(command=[sys.executable, "-c", "import time; time.sleep(30)"])) as transport:
+        start = time.monotonic()
+        with pytest.raises(GameControllerUnavailable, match="timed out during blocked"):
+            transport.request("blocked", payload="x" * 1_000_000)
+        assert time.monotonic() - start < 5
+        assert transport.process.poll() is not None
+        with pytest.raises(GameControllerUnavailable, match="stopped"):
+            transport.request("status")

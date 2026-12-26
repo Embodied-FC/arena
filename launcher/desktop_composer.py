@@ -2,13 +2,14 @@
 
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 from threading import Event, RLock, Thread
 from unicodedata import category
 from zipfile import ZipFile, ZipInfo
@@ -151,16 +152,19 @@ def parse_file(text, filename):
 
 
 def docker_health():
-    if shutil.which("docker") is None:
+    binary = shutil.which("docker")
+    if binary is None:
         return {"state": "missing"}
     try:
-        check = subprocess.run(["docker", "--host", local_docker_host(), "info", "--format", "{{.ServerVersion}}"],
+        check = subprocess.run([binary, "--host", local_docker_host(), "info", "--format", "{{.OSType}}"],
                                capture_output=True, timeout=5)
     except ValueError:
         return {"state": "remote"}
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return {"state": "offline"}
-    return {"state": "ready" if check.returncode == 0 and check.stdout.strip() else "offline"}
+    if check.returncode or not check.stdout.strip():
+        return {"state": "offline"}
+    return {"state": "ready" if check.stdout.strip() == b"linux" else "unsupported"}
 
 
 def _resolve_images(plan):
@@ -176,6 +180,7 @@ def _resolve_images(plan):
             "missing": "未找到 Docker。请安装并启动本机 Docker。",
             "offline": "无法连接 Docker。请启动本机 Docker 或检查当前用户的访问权限。",
             "remote": "请选择本机 Docker 引擎。",
+            "unsupported": "请将 Docker Desktop 切换到 Linux 容器模式。",
         }[state])
     return {"schema": 1, "robots": verify_images(references), "network": {}}
 
@@ -234,9 +239,15 @@ class DesktopComposer:
             self.folder.mkdir(mode=0o700, exist_ok=True, parents=True)
             identity = None
             if mode == "external":
-                identity = TemporaryDirectory(dir=self.folder, prefix=".external-")
+                if os.name == "nt":
+                    from efc_arena.private_paths import private_mkdir
+
+                    identity = self.folder / (".external-" + secrets.token_hex(16))
+                    private_mkdir(identity)
+                else:
+                    identity = Path(mkdtemp(dir=self.folder, prefix=".external-"))
             try:
-                identity_dir = Path(identity.name) / "identity" if identity else None
+                identity_dir = identity / "identity" if identity else None
                 if identity_dir:
                     try:
                         issue(identity_dir, config["roster"])
@@ -246,7 +257,7 @@ class DesktopComposer:
                 runner.start(config, **({"fleet_plan": fleet} if fleet is not None else {}))
             except BaseException:
                 if identity:
-                    identity.cleanup()
+                    self._clear_identity(identity)
                 raise
             self._runner = runner
             self._launch = {"plan": plan, "mode": mode, "id": secrets.token_urlsafe(12)}
@@ -263,8 +274,13 @@ class DesktopComposer:
         if self._runner and self._runner.snapshot()["state"] in ACTIVE:
             raise RuntimeError("请先停止正在运行的比赛。")
         if self._identity:
-            self._identity.cleanup()
+            self._clear_identity(self._identity)
             self._identity = None
+
+    @staticmethod
+    def _clear_identity(identity):
+        if identity.exists():
+            shutil.rmtree(identity)
 
     def _clear_after_match(self, runner, identity):
         while not self._closed.wait(.3):
@@ -272,7 +288,7 @@ class DesktopComposer:
                 with self._lock:
                     if self._identity is identity:
                         self._identity = None
-                    identity.cleanup()
+                    self._clear_identity(identity)
                 return
 
     def stop(self):
@@ -287,7 +303,7 @@ class DesktopComposer:
             if self._runner:
                 self._runner.close()
             if self._identity:
-                self._identity.cleanup()
+                self._clear_identity(self._identity)
                 self._identity = None
 
     def snapshot(self):
@@ -355,7 +371,7 @@ class DesktopComposer:
             endpoint = {**row, "robot_id": seat, "server_name": "arena.local", "gc_port": published["gc_port"],
                         "gc_bind": "0.0.0.0", "gc_targets": view["gc_targets"], "pitch": plan["field"],
                         "team_size": sum(robot["id"].split("_")[0] == seat.split("_")[0] for robot in plan["robots"])}
-            folder = Path(self._identity.name) / "identity" / "clients" / seat
+            folder = self._identity / "identity" / "clients" / seat
             bundle = BytesIO()
             with ZipFile(bundle, "w") as archive:
                 for name, contents in [(name, (folder / name).read_bytes()) for name in ("ca.pem", "cert.pem", "key.pem")] + [

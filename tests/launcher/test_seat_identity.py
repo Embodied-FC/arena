@@ -4,12 +4,12 @@ import os
 from pathlib import Path
 import socket
 import ssl
-import stat
 import subprocess
 import sys
 
 import pytest
 
+from efc_arena.private_paths import require_private
 from launcher.seat_identity import SERVER_NAME, issue, server_options
 
 _SEATS = ("blue_1", "red_1")
@@ -89,9 +89,9 @@ def test_server_roster_is_fixed_at_issuance_and_private(match_identity, tmp_path
     with pytest.raises(ValueError, match="roster"):
         server_options(match_identity, (*_SEATS, "blue_2"))
 
-    assert stat.S_IMODE(match_identity.stat().st_mode) == 0o700
+    require_private(match_identity, directory=True)
     for path in match_identity.rglob("*"):
-        assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
+        require_private(path, directory=path.is_dir())
     assert not list(match_identity.rglob("ca-key.pem"))
     assert not list(match_identity.glob(".issuing-*"))
 
@@ -100,7 +100,11 @@ def test_server_roster_is_fixed_at_issuance_and_private(match_identity, tmp_path
     reloaded = server_options(match_identity, _SEATS)
     assert all(reloaded[seat]["client_cert_sha256"] == options[seat]["client_cert_sha256"] for seat in _SEATS)
     host_key = match_identity / "server/key.pem"
-    host_key.chmod(0o644)
+    if os.name == "nt":
+        subprocess.run(["icacls", host_key, "/grant", "*S-1-1-0:(R)"],
+                       check=True, capture_output=True, timeout=10)
+    else:
+        host_key.chmod(0o644)
     with pytest.raises(ValueError, match="private"):
         server_options(match_identity, _SEATS)
 

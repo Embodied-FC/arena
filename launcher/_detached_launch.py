@@ -46,6 +46,12 @@ def main() -> int:
     proc = None
     try:
         with staged_pid, args.log_file.open("wb") as log_handle:
+            if os.name == "nt":
+                from _windows_process import process_stamp
+
+                flags = {"creationflags": subprocess.CREATE_NO_WINDOW}
+            else:
+                flags = {"start_new_session": True}
             proc = subprocess.Popen(
                 command,
                 cwd=str(args.cwd),
@@ -53,19 +59,23 @@ def main() -> int:
                 stdin=subprocess.DEVNULL,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
                 close_fds=True,
+                **flags,
             )
-            staged_pid.write(f"{proc.pid}\n")
+            identity = f"{proc.pid} {process_stamp(proc.pid) or 0}" if os.name == "nt" else str(proc.pid)
+            staged_pid.write(f"{identity}\n")
         staged_path.replace(args.pid_file)
     except BaseException as failure:
         try:
             if proc is not None and (isinstance(failure, Exception) or staged_path.exists()):
                 # A completed rename means the PID has already been published.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 proc.wait()
         except OSError as cleanup_error:
             failure.add_note(f"Could not reap unregistered process: {cleanup_error}")

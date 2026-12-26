@@ -476,6 +476,7 @@ function initComposer({ channel, defaultBody, defaultBodyName, postMessage, aren
     const linux = platform === 'linux'
     const install = {
       darwin: 'https://docs.docker.com/desktop/setup/install/mac-install/',
+      win32: 'https://docs.docker.com/desktop/setup/install/windows-install/',
       linux: 'https://docs.docker.com/engine/install/',
     }[platform] ?? 'https://docs.docker.com/get-docker/desktop/'
     $('docker-guide').href = install
@@ -488,6 +489,7 @@ function initComposer({ channel, defaultBody, defaultBodyName, postMessage, aren
       offline: linux ? 'Docker 无法连接。启动 Docker 服务并确认当前用户有访问权限，然后重新检测。'
         : 'Docker 无法连接。请打开 Docker Desktop，等待引擎启动后重新检测。',
       missing: '未找到 Docker。安装并启动 Docker 后，点击重新检测。',
+      unsupported: '请将 Docker Desktop 切换到 Linux 容器模式，然后重新检测。',
       remote: '当前 Docker 连接不是本机引擎。请在终端切换到本机 Docker 后重新检测。',
       error: '无法检测 Docker。请重试。',
     }

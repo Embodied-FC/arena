@@ -45,13 +45,19 @@ def _handshake(server, client, server_name=SERVER_NAME):
             future = pool.submit(accept)
             try:
                 with client.wrap_socket(outbound, server_hostname=server_name) as connection:
-                    assert connection.recv(1) == b"\0"
-                    leaf = connection.getpeercert()
-            except ssl.SSLError as client_error:
-                # Some TLS alerts appear at the first read on a TLS 1.3 client.
-                with pytest.raises(ssl.SSLError):
-                    future.result()
-                raise client_error
+                    ack = connection.recv(1)
+                    leaf = connection.getpeercert() if ack else None
+            except (ssl.SSLError, ConnectionResetError, ConnectionAbortedError) as client_error:
+                # Winsock can reset the client before it reads the TLS 1.3 alert.
+                # Require an actual TLS rejection, never accept a reset alone.
+                server_error = future.exception()
+                if isinstance(server_error, ssl.SSLError):
+                    raise server_error from client_error
+                assert isinstance(server_error, (ConnectionResetError, ConnectionAbortedError))
+                raise
+            if not ack:
+                future.result()  # Propagate a server-side TLS rejection on EOF.
+            assert ack == b"\0"
             return future.result(), leaf
 
 

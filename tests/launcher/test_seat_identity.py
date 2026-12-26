@@ -17,7 +17,7 @@ _SEATS = ("blue_1", "red_1")
 
 @pytest.fixture
 def match_identity(tmp_path):
-    directory = tmp_path / "identity"
+    directory = tmp_path / "席位 Δ ⚽"
     issue(directory, _SEATS)
     return directory
 

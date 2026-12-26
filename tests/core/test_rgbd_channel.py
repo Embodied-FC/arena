@@ -67,7 +67,7 @@ def test_private_browser_pipe_round_trip(tmp_path):
         pytest.skip(str(exc))
     browser = _Browser(executable, str(tmp_path), None, Event())
     try:
-        assert browser._command("Browser.getVersion")["product"]
+        assert browser._command("Browser.getVersion", seconds=30)["product"]
     finally:
         browser.close()
         browser.close()

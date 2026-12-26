@@ -63,10 +63,16 @@ def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
     if openssl is None:
         raise RuntimeError("Issuing hardware seat identities requires openssl on PATH")
 
+    # Windows OpenSSL builds may convert argv through the system code page.
+    # Pass the Unicode parent as the process cwd and use only ASCII filenames.
+    directory = Path(directory).absolute()
+    openssl = str(Path(openssl).absolute())
+
     def run(*args: str | Path, data: bytes | None = None) -> bytes:
+        files = [arg.relative_to(directory) if isinstance(arg, Path) else arg for arg in args]
         try:
             return subprocess.run(
-                [openssl, *args], input=data if data is not None else b"",
+                [openssl, *files], cwd=directory, input=data if data is not None else b"",
                 check=True, capture_output=True, timeout=15,
             ).stdout
         except subprocess.CalledProcessError as exc:
@@ -81,7 +87,6 @@ def issue(directory: Path | str, robot_ids: Iterable[str]) -> None:
     def serial() -> str:
         return f"0x{secrets.randbits(127) | (1 << 127):x}"
 
-    directory = Path(directory)
     private_mkdir(directory)
     try:
         host, clients = directory / "server", directory / "clients"

@@ -242,9 +242,10 @@ function drawActions(state, actions, pendingOut, automaticCalls) {
     section.replaceChildren(...(buttons.length ? buttons : [element("p", "empty", "当前阶段没有可用的比赛操作")]));
   });
   node("out-review").hidden = !pendingOut;
-  node("out-review").textContent = pendingOut?.kind === "goal"
-    ? "门线事件待复核。请确认进球、指定发球，或选择坠球。"
-    : "出界待复核。请指定发球队伍和发球方式，或选择坠球。";
+  node("out-review").textContent = {
+    goal: "门线事件待复核。请确认进球、指定发球，或选择坠球。",
+    foul: "犯规待复核。请确认发球队伍和发球方式，或选择坠球。",
+  }[pendingOut?.kind] ?? "出界待复核。请指定发球队伍和发球方式，或选择坠球。";
   node("auto-state").hidden = typeof automaticCalls !== "boolean";
   node("auto-state").textContent = automaticCalls ? "自动判罚开启" : "自动判罚已关";
   const auto = actions.find((action) => action.op === "set_automatic_calls");
@@ -344,7 +345,7 @@ function eventLine(event, teams) {
   const auto = ["automatic_penalty", "automatic_review"].includes(event.kind);
   const review = event.kind === "automatic_review" || event.kind === "physics_review";
   const physics = event.source === "official_gc" || event.kind === "physics_review";
-  const teamId = physics && event.kind === "out" ? event.restart_team : event.team;
+  const teamId = physics && ["out", "foul"].includes(event.kind) ? event.restart_team : event.team;
   const team = teams.find((entry) => entry.id === (physics && teamId != null ? teamId + 1 : teamId));
   const op = event.op ?? event.action ?? event.kind;
   const action = EFFECT[event.effect] ?? (op === "unpenalize" ? "调整判罚" :
@@ -354,7 +355,7 @@ function eventLine(event, teams) {
   if (event.accepted === false) body.append(element("b", "event-type review", "未执行"));
   if (auto || review) body.append(element("b", `event-type${review ? " review" : ""}`, review ? "待复核" : "自动判罚"));
   const message = auto ? [target, penaltyLabel(event.reason)].filter(Boolean).join(" · ") : event.message ??
-    [action || {out: "出界", goal: "进球", physics_review: "场上事件待复核"}[event.kind], target,
+    [action || {out: "出界", goal: "进球", foul: "发球者二次触球", physics_review: "场上事件待复核"}[event.kind], target,
       event.call ? penaltyLabel(event.call) : null, RESTART[event.restart],
       review && event.reason ? EVIDENCE_VALUE[event.reason] ?? event.reason : null]
       .filter(Boolean).join(" · ");

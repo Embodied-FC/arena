@@ -7,8 +7,8 @@
 在 PowerShell 中核对 SHA-256，解压到当前用户可写的本机 NTFS 目录。保留完整目录，双击 `Arena.exe` 即可打开高级启动器。包内含 CPython、MuJoCo、OpenSSL、Windows 原生裁判和 Web 界面，无需另装 Python、Rust、Studio 或 Bash。程序未做 Windows 代码签名。
 
 ```powershell
-Get-FileHash .\efc-arena-0.3.1-windows-amd64.zip -Algorithm SHA256
-Expand-Archive .\efc-arena-0.3.1-windows-amd64.zip -DestinationPath .
+Get-FileHash .\efc-arena-0.3.2-windows-amd64.zip -Algorithm SHA256
+Expand-Archive .\efc-arena-0.3.2-windows-amd64.zip -DestinationPath .
 cd arena-host
 .\Arena.exe
 ```
@@ -20,8 +20,8 @@ cd arena-host
 在下载目录校验对应文件的 SHA-256，再解压到可写目录。以下以 Linux x86-64 为例；macOS 用 `shasum -a 256` 代替 `sha256sum`。
 
 ```bash
-sha256sum efc-arena-0.3.1-linux-amd64.tar.gz
-tar -xzf efc-arena-0.3.1-linux-amd64.tar.gz
+sha256sum efc-arena-0.3.2-linux-amd64.tar.gz
+tar -xzf efc-arena-0.3.2-linux-amd64.tar.gz
 cd arena-host
 ./arena
 ```

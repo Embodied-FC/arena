@@ -13,7 +13,7 @@ import pytest
 
 from efc_arena.core.arena.game_controller import official_gc_packet, parse_gc_packet
 from efc_arena.core.arena.replay import load_bundle
-from efc_arena.core.contracts import AdminCommand, AdminVerb, MatchPhase
+from efc_arena.core.contracts import AdminCommand, AdminVerb, MatchPhase, WorldPose
 from efc_arena.server import MatchHost, MatchConfig
 from efc_arena.server.app import robots_for_match
 from efc_arena.integrations.official_gc import DEFAULT_GC_BINARY, OfficialGCUnavailable
@@ -407,6 +407,50 @@ def test_direct_five_a_side_kickoff_gets_same_goal_kick_in_both_modes(fixture_ro
         assert wb.engine.score == (0, 0)
         assert (wb.engine.set_play, wb.engine.set_play_team) == ("goal_kick", 1)
         assert wb.referee_calls[-1].restart_position == wb.scene.ball_position()
+
+
+@pytest.mark.parametrize("make_match", (auto_match, running_match), ids=("automatic", "manual"))
+def test_second_touch_awards_indirect_kick_before_a_crossing(fixture_robot_asset, tmp_path, make_match):
+    with make_match(fixture_robot_asset, pitch="stadium", record=tmp_path,
+                    robots=robots_for_match(5, pitch="stadium", kickoff_formation=True)) as (wb, act, _):
+        if act:
+            playing(wb, act)
+        take_restart(wb, "blue_5")
+        wb.scene.place_ball((wb.field_length / 2, .45, .11), velocity=(15., 0., 0.))
+        assert wb.tick().referee_call.restart == "goal_kick"
+        if act:
+            act("resume")
+        take_restart(wb, "red_5", direction=-1)
+        for _ in range(7):
+            assert wb.tick().referee_call is None
+        x, y, _ = wb.scene.ball_position()
+        wb.scene.plant("red_5").referee_reset(WorldPose(x + .06, y, math.pi))
+        start = wb.scene.sim_time
+        call = wb.tick().referee_call
+        assert (call.kind, call.restart, call.restart_team) == ("foul", "indirect_free_kick", 0)
+        assert start <= call.sim_time < wb.scene.sim_time
+        assert call.contact == ("red_5", call.sim_time)
+        assert wb.engine.score == (0, 0)
+        assert (wb.engine.set_play, wb.engine.set_play_team) == ("indirect_free_kick", 0)
+        line = wb.field_length / 2 - wb.view_dimensions.penalty_area_length
+        assert x > line
+        assert wb.scene.ball_position() == pytest.approx((line, y, wb.field_spec.ball_radius))
+        assert wb.engine.paused == bool(act)
+        if act:
+            assert wb.official_gc.status()["pending_out"] is None
+            act("resume")
+        assert wb.tick().referee_call is None
+
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    foul, = [e for e in events if e["kind"] == "restart_infringement"]
+    assert foul["data"]["restart_evidence"]["recontact"]["on_field_count"] == 5
+    related = [e for e in events if e["data"].get("ruling_id") == foul["data"]["ruling_id"]]
+    assert not any(e["kind"] == "ball_crossing" for e in related)
+    restart, = [e for e in related if e["kind"] == "gc_action" and e["data"]["action"] == "restart"]
+    ruling, = [e for e in related if e["kind"] == "referee_ruling"]
+    assert restart["data"]["accepted"] and restart["data"]["result"]["kicking_team"] == 1
+    assert ruling["data"]["status"] == "awarded"
+    assert foul["seq"] < restart["seq"] < ruling["seq"]
 
 
 @pytest.mark.parametrize("make_match", (auto_match, running_match), ids=("automatic", "manual"))

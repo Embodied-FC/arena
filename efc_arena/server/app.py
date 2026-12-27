@@ -434,7 +434,7 @@ class MatchHost(CompiledMatch):
         self.referee_calls: list = []
         self.match_events = deque(maxlen=20)
         self._restart = RestartEvidence(self)
-        self._crossing: RefereeCall | None = None
+        self._pending_referee_call: RefereeCall | None = None
         self._ruling_id = 0
         self._gc_ruling: int | None = None
         self._gc_source = "automatic"
@@ -557,7 +557,7 @@ class MatchHost(CompiledMatch):
             after_referee=after_referee if self._local_recovery is not None else None,
             external_robots=self.config.external_robots,
             advance_external_clock=advance_official_clock if self.config.official_gc else None,
-            adjudicate_sampled_referee=self._resolve_crossing,
+            adjudicate_sampled_referee=self._resolve_referee_call,
             clock_after_physics=True,
         )
 
@@ -596,7 +596,7 @@ class MatchHost(CompiledMatch):
             touch = self._touch.update()
             if touch is not None:
                 self.touches.append(touch)
-                if self.engine.phase is MatchPhase.PLAY and self._crossing is None:
+                if self.engine.phase is MatchPhase.PLAY and self._pending_referee_call is None:
                     # mj_step computes contact and xpos before integrating qpos
                     # and advancing data.time. Pair the solved ball pose with
                     # the corresponding time, not with the integrated state.
@@ -604,16 +604,19 @@ class MatchHost(CompiledMatch):
                         touch[0], half=getattr(self.engine, "half", 1), generation=self.engine.generation,
                         sim_time=contact_time, ball_position=self.scene.ball_contact_position,
                     )
-            if self.engine.phase is MatchPhase.PLAY and not self.engine.paused and self._crossing is None:
+            if self.engine.phase is MatchPhase.PLAY and not self.engine.paused and self._pending_referee_call is None:
                 solved = self.scene.ball_contact_position()
                 ball = self.scene.ball_position()
                 if solved is not None and ball is not None:
-                    self._restart.observe_contacts(solved, contact_time)
-                    self._crossing = self._referee.update(
-                        ball, self.scene.sim_time, last_touch=self._restart.last_touch,
-                        previous=(solved, contact_time), phase=self.engine.phase,
-                    )
-                    self._restart.observe_movement(self._crossing.ball if self._crossing is not None else ball)
+                    # A foul at the solved pose precedes a crossing during integration.
+                    call = self._restart.observe_contacts(solved, contact_time)
+                    if call is None:
+                        call = self._referee.update(
+                            ball, self.scene.sim_time, last_touch=self._restart.last_touch,
+                            previous=(solved, contact_time), phase=self.engine.phase,
+                        )
+                        self._restart.observe_movement(call.ball if call is not None else ball)
+                    self._pending_referee_call = call
             contact_time = self.scene.sim_time
             if self.official_gc is not None:
                 self.official_gc.observe_robot_contacts()
@@ -663,7 +666,7 @@ class MatchHost(CompiledMatch):
         self._touch.reset()
         self._ball_touches.end_contact()
         self._referee.reset()
-        self._crossing = None
+        self._pending_referee_call = None
         team = self.engine.set_play_team
         kind = "corner_kick" if self.engine.set_play == "corner" else self.engine.set_play
         self._restart.reset(kind if team is not None else None, team + 1 if team is not None else None, position)
@@ -682,29 +685,30 @@ class MatchHost(CompiledMatch):
     def _record_automatic_gc(self, op: str, params: dict, reason: str | None) -> None:
         self._record_gc_action(op, params, reason, self.engine.gc_action_state)
 
-    def _resolve_crossing(self) -> RefereeCall | None:
-        crossing, self._crossing = self._crossing, None
-        if crossing is None:
+    def _resolve_referee_call(self) -> RefereeCall | None:
+        observed, self._pending_referee_call = self._pending_referee_call, None
+        if observed is None:
             self._report_restart_touch()
             return None
-        call, reason = self._restart.decision(crossing)
+        call, reason = self._restart.decision(observed)
         self._ruling_id += 1
         self._gc_ruling, self._gc_source = self._ruling_id, "auto_referee"
         self.runner.record_event({
-            **crossing.to_payload(), "kind": "ball_crossing", "source": "physics",
+            **observed.to_payload(), "source": "physics",
+            "kind": "restart_infringement" if observed.kind == "foul" else "ball_crossing",
             "ruling_id": self._gc_ruling, "half": self.engine.half,
             "restart_evidence": self._restart.law.evidence(),
         })
         try:
             self._report_restart_touch()
             if self.official_gc is not None:
-                status = self.official_gc.observe_call(crossing, call, reason)
+                status = self.official_gc.observe_call(observed, call, reason)
             else:
                 if call is None:
-                    call = crossing.neutral_restart(self.field_spec.ball_radius, reason)
+                    call = observed.neutral_restart(self.field_spec.ball_radius, reason)
                 status = "awarded" if self._apply_automatic_call(call) else "rejected"
             ruling = {
-                **(call or crossing).to_payload(), "kind": "referee_ruling", "source": self._gc_source,
+                **(call or observed).to_payload(), "kind": "referee_ruling", "source": self._gc_source,
                 "status": status, "decision": None if call is None else call.kind,
                 "ruling_id": self._gc_ruling, "cause": reason or None,
             }

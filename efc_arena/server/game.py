@@ -2,6 +2,8 @@
 from collections import deque
 import math
 
+from efc_arena.core.arena.referee import TOUCH_GAP_S
+
 from .rig import browser_rigs, rig_pose
 
 
@@ -31,7 +33,7 @@ class BallTouchHistory:
     def observe(self, robot_id, *, half, generation, sim_time, ball_position):
         self._set_half(half)
         if (not self._last or robot_id != self._last[0] or generation != self._last[2]
-                or sim_time - self._last[1] > .12):
+                or sim_time - self._last[1] > TOUCH_GAP_S):
             self.counts[robot_id] += 1
             x, y, _ = ball_position()
             self._recent.append({

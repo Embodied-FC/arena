@@ -14,8 +14,12 @@ def setup(kind, team=1, *, y=0.0):
     return rule
 
 
-def sample(rule, x, y=0.0, *, count=3, **contacts):
-    return rule.observe(contacts, (x, y, 0.11), on_field_count=count)
+def sample(rule, x, y=0.0, *, count=3, t=None, part=None, gap=None, **contacts):
+    return rule.observe(
+        contacts, (x, y, 0.11), on_field_count=count, sim_time=t,
+        parts=frozenset({part}) if part is not None else frozenset(),
+        measure_gap=lambda: gap,
+    )
 
 
 def take(rule, *, y=0.0, enters_y=0.0, count=3, **contacts):
@@ -144,6 +148,62 @@ def test_kick_in_second_touch_exception_on_small_lineups():
     assert rule.goal(1).restart == "goal_kick"
     sample(rule, 2.0, 3.0, blue_2=1, count=2)
     assert rule.goal(1).allowed
+
+
+def test_brief_same_foot_gap_during_follow_through_does_not_poison_later_goal():
+    rule = setup("goal_kick")
+    sample(rule, 0.0, t=151.42, part=7, blue_5=1)
+    assert sample(rule, .065, t=151.46, part=7, blue_5=1) == "blue_5"
+    sample(rule, .09, t=151.48, gap=.00071)
+    sample(rule, .12, t=151.50, gap=.00117)
+    sample(rule, .15, t=151.52, part=7, blue_5=1)
+    assert rule.infringement is None
+    assert rule.evidence()["recontact"]["basis"] == "continuous"
+    sample(rule, 1., t=154.64, part=3, blue_2=1)
+    sample(rule, 2., t=155., part=7, blue_5=1)
+    assert rule.evidence()["second_player"] and rule.goal(1).allowed
+
+
+@pytest.mark.parametrize("kind", ("throw_in", "kick_in", "corner_kick", "goal_kick"))
+@pytest.mark.parametrize(("part", "dt", "gap"), ((8, .02, .001), (7, .14, .001), (7, .04, .025)))
+def test_new_touch_uses_live_headcount_and_stops_play(kind, part, dt, gap):
+    rule = setup(kind, y=7.)
+    sample(rule, 0., 7., t=0., part=7, count=2, blue_1=1)
+    sample(rule, .1, 6.7, t=.01, gap=gap)
+    sample(rule, .2, 6.6, t=dt, part=part, count=3, blue_1=1)
+    assert rule.infringement is not None
+    assert (rule.goal(1).restart, rule.goal(1).restart_team) == ("indirect_free_kick", 2)
+    rule.reset()
+    assert rule.infringement is None and rule.goal(1).allowed
+
+
+def test_change_of_foot_needs_no_empty_sample_once_ball_is_live():
+    rule = setup("goal_kick")
+    sample(rule, 0., t=0., part=7, blue_1=1)
+    sample(rule, .05, t=.020, part=7, blue_1=1)
+    sample(rule, .06, t=.021, part=8, blue_1=1)
+    assert rule.infringement is not None
+    assert rule.evidence()["recontact"]["basis"] == "different_part"
+
+
+@pytest.mark.parametrize("count", (1, 2, None))
+def test_reduced_or_unknown_lineup_does_not_trigger_automatic_foul(count):
+    rule = setup("goal_kick")
+    sample(rule, 0., t=0., part=7, blue_1=1)
+    sample(rule, .1, t=.01, gap=.03)
+    sample(rule, .2, t=.2, part=7, count=count, blue_1=1)
+    assert rule.infringement is None
+    assert rule.goal(1).allowed == (count is not None)
+
+
+def test_kick_in_contact_before_entry_is_not_a_second_touch():
+    rule = setup("kick_in", y=7.)
+    sample(rule, 0., 7., t=0., part=7, blue_1=1)
+    sample(rule, .1, 6.98, t=.1, gap=.04)
+    sample(rule, .2, 6.95, t=.2, part=8, blue_1=1)
+    assert sample(rule, .3, 6.8, t=.25, part=8, blue_1=1) == "blue_1"
+    assert rule.infringement is None
+    assert rule.goal(1).restart == "goal_kick"
 
 
 def test_contacts_beyond_the_goal_line_cannot_validate_the_goal():

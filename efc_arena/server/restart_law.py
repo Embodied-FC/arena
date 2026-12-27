@@ -1,4 +1,4 @@
-"""Goal eligibility at HSL kick-offs and free kicks (Laws 8, 13, 15–17).
+"""Restart infringements and goal eligibility (HSL Laws 8, 13, 15–17).
 
 The GameController owns the restart signal and score. Its set-play timer can
 end before the requirements for scoring are met; this observer keeps the
@@ -7,12 +7,12 @@ physical evidence until the ball is placed for a new restart.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from math import hypot, isfinite
 from typing import TYPE_CHECKING
 
-from efc_arena.core.arena.referee import RefereeCall
+from efc_arena.core.arena.referee import TOUCH_GAP_S, RefereeCall
 
 if TYPE_CHECKING:
     from .app import MatchHost
@@ -25,6 +25,8 @@ _FREE_KICKS = _INDIRECT | _DIRECT
 _SECOND_TOUCH_LIMITED = _KICK_INS | frozenset({"goal_kick", "corner_kick"})
 # Arena evidence threshold for "clearly moves", not an HSL field dimension.
 _CLEAR_MOVEMENT_M = 0.04
+# Arena contact hysteresis, not an HSL rule. Scale with the match ball.
+_CLEAR_GAP_RADII = 0.1
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +81,11 @@ class RestartLaw:
         self._timed_out = False
         self._left_field = False
         self._kicker_separated = False
+        self._contact_time: float | None = None
+        self._contact_parts: frozenset[int] = frozenset()
+        self._max_gap: float | None = None
+        self._recontact: dict | None = None
+        self.infringement: GoalEligibility | None = None
         self._designated_kicker: str | None = None
 
     @property
@@ -108,9 +115,12 @@ class RestartLaw:
         *,
         on_field_count: int | None = None,
         uncertain_contact: bool = False,
+        sim_time: float | None = None,
+        parts: frozenset[int] = frozenset(),
+        measure_gap: Callable[[], float | None] | None = None,
     ) -> str | None:
         """Return the verified restart taker once the ball enters play."""
-        if not self.active or self._uncertain or self._left_field:
+        if not self.active or self._uncertain or self._left_field or self.infringement:
             return None
         if not _finite_ball(ball):
             self._uncertain = "missing ball position during restart"
@@ -137,8 +147,13 @@ class RestartLaw:
             self._uncertain = "restart contact or touch order is ambiguous"
             return None
         if not contacts:
-            if self._candidate is not None:
+            if self._candidate is not None and self.kind in _SECOND_TOUCH_LIMITED:
                 self._kicker_separated = True
+                if (measure_gap is not None and self._contact_time is not None and sim_time is not None
+                        and sim_time - self._contact_time <= TOUCH_GAP_S):
+                    gap = measure_gap()
+                    if gap is not None and isfinite(gap):
+                        self._max_gap = max(self._max_gap or 0.0, gap)
             return started
 
         robot_id, team = next(iter(contacts.items()))
@@ -151,7 +166,7 @@ class RestartLaw:
                 self._candidate = (robot_id, team, on_field_count)
             elif self._candidate[:2] != (robot_id, team):
                 self._uncertain = "more than one player touched before the restart was confirmed"
-            self._kicker_separated = False
+            self._remember_contact(sim_time, parts)
             return None
 
         kicker, kicker_team, _ = self._taker
@@ -159,17 +174,46 @@ class RestartLaw:
             self._second_player = True
         elif self.kind == "kickoff" and hypot(x, y) - radius > self._circle_radius:
             self._outside_circle = True
-        elif (
-            self.kind in _SECOND_TOUCH_LIMITED and kicker_team == self.team and self._kicker_separated
-            and not self._second_player and (on_field_count is None or on_field_count >= 3)
-        ):
-            self._uncertain = "possible second touch by the restart taker"
-            return None
-        else:
-            self._kicker_separated = False
+        elif self.kind in _SECOND_TOUCH_LIMITED and kicker_team == self.team:
+            if self._kicker_separated or parts != self._contact_parts:
+                self._check_recontact(sim_time, parts, on_field_count)
+            self._remember_contact(sim_time, parts)
         if team != self.team:
             self._defender_touched = True
         return started
+
+    def _remember_contact(self, time: float | None, parts: frozenset[int]) -> None:
+        self._contact_time, self._contact_parts = time, parts
+        self._kicker_separated = False
+        self._max_gap = None
+
+    def _check_recontact(self, time: float | None, parts: frozenset[int], count: int | None) -> None:
+        # Compare with the *last* solved contact, not the start of a long kick.
+        dt = time - self._contact_time if time is not None and self._contact_time is not None else None
+        if parts and self._contact_parts and parts.isdisjoint(self._contact_parts):
+            basis = "different_part"
+        elif not self._kicker_separated:
+            # Overlapping contact sets do not establish two distinct strikes.
+            return
+        elif dt is not None and dt > TOUCH_GAP_S:
+            basis = "elapsed"
+        elif self._max_gap is not None and self._max_gap >= _CLEAR_GAP_RADII * self._ball_radius:
+            basis = "clear_gap"
+        elif (parts and parts == self._contact_parts and dt is not None and dt > 0
+              and self._max_gap is not None):
+            basis = "continuous"
+        else:
+            basis = "unknown"
+        self._recontact = {
+            "basis": basis, "interval_s": dt, "max_sampled_gap_m": self._max_gap,
+            "previous_parts": sorted(self._contact_parts), "parts": sorted(parts), "on_field_count": count,
+        }
+        if basis == "continuous" or (count is not None and count < 3):
+            return
+        if basis == "unknown" or count is None:
+            self._uncertain = "possible second touch by the restart taker"
+        else:
+            self.infringement = GoalEligibility(False, "restart_second_touch", "indirect_free_kick", 3 - self.team)
 
     def observe_movement(self, ball: tuple[float, float, float]) -> str | None:
         """Check movement after the last solved contact, including at a crossing."""
@@ -196,6 +240,8 @@ class RestartLaw:
         if self._taker is None:
             return GoalEligibility(False, "no verified restart touch")
         _, taker_team, on_field_count = self._taker
+        if self.infringement:
+            return self.infringement
         if self.kind == "kickoff":
             if scoring_team != self.team and self._defender_touched:
                 return GoalEligibility(True)
@@ -240,6 +286,7 @@ class RestartLaw:
             "second_player": self._second_player, "taker_touched_outside_circle": self._outside_circle,
             "defender_touched": self._defender_touched, "timed_out": self._timed_out,
             "uncertainty": self._uncertain or None,
+            "recontact": self._recontact,
         }
 
 
@@ -284,7 +331,7 @@ class RestartEvidence:
         )
         self._kickoff_designated = True
 
-    def observe_contacts(self, position: tuple[float, float, float], sim_time: float) -> None:
+    def observe_contacts(self, position: tuple[float, float, float], sim_time: float) -> RefereeCall | None:
         wb = self.match
         engine = wb.engine
         if self.law.kind == "kickoff" and not self._kickoff_designated:
@@ -302,7 +349,7 @@ class RestartEvidence:
                 robot_id = min(eligible)
                 if eligible[robot_id] == engine.set_play_team + 1:
                     self.pending_touch = robot_id
-            return
+            return None
         count = None
         if eligible and self.law.kind in ("kickoff", "throw_in", "kick_in", "goal_kick", "corner_kick"):
             field = wb.field_spec
@@ -313,14 +360,29 @@ class RestartEvidence:
                 for x, y in (wb.scene.data.xpos[plant.binding.root_body_id, :2],)
                 if abs(x) <= field.half_length and abs(y) <= field.half_width
             )
-        started = self.law.observe(eligible, position, on_field_count=count,
-                                   uncertain_contact=len(eligible) != len(touching) or recovering)
+        started = self.law.observe(
+            eligible, position, on_field_count=count, sim_time=sim_time,
+            parts=wb._touch.sampled_parts, measure_gap=wb._touch.last_contact_gap,
+            uncertain_contact=len(eligible) != len(touching) or recovering,
+        )
         self.pending_touch = started or self.pending_touch
+        foul = self.law.infringement
+        if foul is None:
+            return None
+        assert foul.restart_team is not None and foul.restart is not None
+        team = foul.restart_team - 1
+        return RefereeCall(
+            kind="foul", sim_time=sim_time, ball=position, contact=self.last_touch, detail=foul.reason,
+            restart=foul.restart, restart_team=team,
+            restart_position=wb._referee.restart_position(foul.restart, team, position),
+        )
 
     def observe_movement(self, position: tuple[float, float, float]) -> None:
         self.pending_touch = self.law.observe_movement(position) or self.pending_touch
 
     def decision(self, call: RefereeCall) -> tuple[RefereeCall | None, str]:
+        if call.kind == "foul":
+            return call, call.detail
         if call.kind == "out":
             return (call, "") if call.restart_team is not None else (None, "last touch unknown")
         assert call.team is not None

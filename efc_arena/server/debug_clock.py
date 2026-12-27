@@ -154,7 +154,7 @@ class DebugClock:
                 budget -= 1
                 if deadline != 0.0:
                     app._integrate_world(1, final_step_s=deadline)
-                if deadline is not None or app.engine.phase is MatchPhase.FINISHED or app._crossing is not None:
+                if deadline is not None or app.engine.phase is MatchPhase.FINISHED or app._pending_referee_call is not None:
                     self._remaining = 0
                 if not self._remaining:
                     interval_call = runner.finish_frame(deadline_s=deadline, judge=deadline != 0.0)

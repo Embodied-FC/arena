@@ -58,6 +58,7 @@ const phases = { initial: "待入场", ready: "准备", set: "待开球", play: 
 const names = {
   goal: "进球", out: "出界", pause: "暂停比赛", resume: "恢复比赛",
   restart: "重新开球", drop_ball: "坠球", throw_in: "界外球", corner: "角球", goal_kick: "球门球", kickoff: "中圈开球",
+  indirect_free_kick: "间接任意球",
   start: "开球", new_match: "开新一局", penalize: "判罚", unpenalize: "解除判罚",
   automatic_penalty: "自动判罚", automatic_removal_placed: "场边开始计时",
   automatic_reentry: "获准自行回场", automatic_removal_expired: "半场结束 · 判罚解除",
@@ -304,6 +305,9 @@ $(referee ? "referee-link" : "watch-link").setAttribute("aria-current", "page");
 
 function eventLabel(event) {
   if (event.kind === "goal") return `${team(event.team)}进球`;
+  if (event.detail === "restart_second_touch" && event.kind === "foul") {
+    return `发球者二次触球 · ${team(event.restart_team)}${names[event.restart]}`;
+  }
   if (event.kind === "new_match") return event.previous_score
     ? `新一局 · 上局 ${event.previous_score.join(" : ")}` : "准备开球";
   if (event.restart) return [team(event.restart_team), names[event.restart]].filter(Boolean).join(" ");
@@ -355,7 +359,9 @@ function displayFrame(frame, title) {
     : data.paused && data.phase === "play" ? "已暂停" : (period && data.phase === "play" ? period : phases[data.phase]);
   $("ball").textContent = data.ball ? data.ball.slice(0, 2).map(v => v.toFixed(2)).join(" / ") : "–";
   const last = state.events.at(-1);
-  $("current-call").textContent = title || (data.set_play !== "none"
+  const currentFoul = !frame && last?.kind === "foul" && last.restart === data.set_play &&
+    last.restart_team === data.set_play_team;
+  $("current-call").textContent = title || (data.set_play !== "none" && !currentFoul
     ? [team(data.set_play_team), names[data.set_play]].filter(Boolean).join(" ")
     : last ? eventLabel(last) : "–");
 }

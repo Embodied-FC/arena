@@ -15,6 +15,8 @@ from typing import Any, Callable
 from ..contracts.rules import AdminCommand, AdminVerb
 
 SET_PLAYS = frozenset({"throw_in", "corner", "goal_kick", "kickoff"})
+# Upper bound for grouping brief gaps within one touch, in simulation time.
+TOUCH_GAP_S = 0.12
 
 BallSample = tuple[tuple[float, float, float], float]
 
@@ -30,6 +32,8 @@ class FieldSpec:
     ball_radius: float = 0.11
     goal_area_length: float | None = None
     goal_area_width: float | None = None
+    penalty_area_length: float | None = None
+    penalty_area_width: float | None = None
 
     def __post_init__(self) -> None:
         if self.length <= 0.0 or self.width <= 0.0:
@@ -59,6 +63,8 @@ class FieldSpec:
             ball_radius=ball_radius,
             goal_area_length=getattr(dimensions, "goal_area_length", None),
             goal_area_width=getattr(dimensions, "goal_area_width", None),
+            penalty_area_length=getattr(dimensions, "penalty_area_length", None),
+            penalty_area_width=getattr(dimensions, "penalty_area_width", None),
         )
 
 
@@ -66,7 +72,7 @@ class FieldSpec:
 class RefereeCall:
     """What the physics referee decided this tick."""
 
-    kind: str  # "goal" | "out"
+    kind: str  # "goal" | "out" | "foul"
     sim_time: float
     ball: tuple[float, float, float]
     team: int | None = None
@@ -312,7 +318,7 @@ class AutoReferee:
     def restart_position(
         self, kind: str, team: int, crossing: tuple[float, float, float],
     ) -> tuple[float, float, float]:
-        """Place a goal-line restart awarded by the restart eligibility rule."""
+        """Place a restart awarded by the restart eligibility rule."""
         field = self.field
         defending_x = -1 if team == self.team_for_positive_x else 1
         y_sign = 1 if crossing[1] >= 0 else -1
@@ -322,7 +328,15 @@ class AutoReferee:
             depth = field.goal_area_length if field.goal_area_length is not None else field.length * 0.12
             width = field.goal_area_width if field.goal_area_width is not None else field.width * 0.45
             return defending_x * (field.half_length - depth), y_sign * width * 0.5, field.ball_radius
-        raise ValueError(f"unexpected goal-line restart: {kind}")
+        if kind == "indirect_free_kick":
+            x = max(-field.half_length, min(field.half_length, crossing[0]))
+            y = max(-field.half_width, min(field.half_width, crossing[1]))
+            if field.penalty_area_length is not None and field.penalty_area_width is not None:
+                line = field.half_length - field.penalty_area_length
+                if -defending_x * x > line and abs(y) <= field.penalty_area_width / 2:
+                    x = -defending_x * line
+            return x, y, field.ball_radius
+        raise ValueError(f"unexpected restart: {kind}")
 
     def _team_of_touch(self, last_touch: tuple[str, float] | None) -> int | None:
         if last_touch is None or self._team_of is None:

@@ -12,9 +12,9 @@
 
 ## 核对有争议的判罚
 
-按 `events.jsonl` 的 `seq` 读本场记录，用 `data.ruling_id` 关联同一次越线。`ball_crossing` 给出前后物理样本、末触球（如可确定）和重开证据；`referee_ruling` 给出判定及原因。检查 `gc_action` 的来源、操作、参数、接受状态和返回比分。需要人工介入时再查 `physics_review`、`official_action` 和后续的 `gc_action`。先有物理证据才会作出裁决，比分以 GC 实际接受的结果为准。
+按 `events.jsonl` 的 `seq` 读本场记录，用 `data.ruling_id` 关联同一次判罚。`ball_crossing` 给出越线前后的物理样本、末触球（如可确定）和重开证据。`restart_infringement` 记录发球者二次触球的时间、位置与重开点；两类事件的 `data.restart_evidence.recontact` 可查看再次接触的判定依据、部位编号、间隔、采样到的最大间隙和当时的在场人数。`referee_ruling` 给出判定及原因。检查 `gc_action` 的来源、操作、参数、接受状态和返回比分。需要人工介入时再查 `physics_review`、`official_action` 和后续的 `gc_action`。先有物理证据才会作出裁决，比分以 GC 实际接受的结果为准。
 
-越线时刻可能落在两帧之间。`referee` 事件的顶层 `sim_time_s` 定位已执行裁决的控制帧，`data.sim_time_s` 保留子步中的越线时刻；从裁决后的摆位重开时用前者。操作先后按 `seq` 判断，不能只按仿真秒数排序。
+越线或犯规时刻可能落在两帧之间。`referee` 事件的顶层 `sim_time_s` 定位已执行裁决的控制帧，`data.sim_time_s` 保留子步中的事件时刻；从裁决后的摆位重开时用前者。操作先后按 `seq` 判断，不能只按仿真秒数排序。
 
 ## 按时间读取物理帧
 

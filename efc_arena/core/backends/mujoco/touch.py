@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import mujoco
+
 from .scene import MujocoScene
 
 
@@ -22,6 +24,8 @@ class TouchTracker:
         self._root_to_robot: dict[int, str] = {}
         self._last: tuple[str, float] | None = None
         self._touching: tuple[str, ...] = ()
+        self._last_geoms: tuple[int, ...] = ()
+        self.sampled_parts: frozenset[int] = frozenset()
         self.touch_count = 0
         self._rebuild()
 
@@ -43,17 +47,27 @@ class TouchTracker:
     def reset(self) -> None:
         self._last = None
         self._touching = ()
+        self._last_geoms = ()
+        self.sampled_parts = frozenset()
         self.touch_count = 0
 
     def touching(self) -> tuple[str, ...]:
         """Robots whose body currently touches the ball."""
 
-        return tuple(dict.fromkeys(self._contacts()))
+        return tuple(dict.fromkeys(robot for robot, _ in self._contacts()))
 
     @property
     def sampled_contacts(self) -> tuple[str, ...]:
         """Distinct robots that touched the ball in the last sampled step."""
         return self._touching
+
+    def last_contact_gap(self) -> float | None:
+        """Distance to the last touching surfaces, at the solved pose."""
+        if not self._last_geoms:
+            return None
+        model, data = self._scene.model, self._scene.data
+        return min(mujoco.mj_geomDistance(model, data, geom, self._ball_geom, 1.0, None)
+                   for geom in self._last_geoms)
 
     def update(self) -> tuple[str, float] | None:
         """Return the newest touch in the current contacts and remember it."""
@@ -63,14 +77,20 @@ class TouchTracker:
             if self._ball_geom is None:
                 return None
         contacts = tuple(self._contacts())
-        self._touching = tuple(dict.fromkeys(contacts))
         if not contacts:
+            if self._touching:
+                self._touching = ()
+                self.sampled_parts = frozenset()
             return None
+        self._touching = tuple(dict.fromkeys(robot for robot, _ in contacts))
+        self._last_geoms = tuple(geom for _, geom in contacts)
+        model = self._scene.model
+        self.sampled_parts = frozenset(int(model.body_weldid[model.geom_bodyid[g]]) for g in self._last_geoms)
         self.touch_count += len(contacts)
-        self._last = contacts[-1], float(self._scene.data.time)
+        self._last = contacts[-1][0], float(self._scene.data.time)
         return self._last
 
-    def _contacts(self) -> Iterator[str]:
+    def _contacts(self) -> Iterator[tuple[str, int]]:
         if self._ball_geom is None:
             return
         model, data = self._scene.model, self._scene.data
@@ -83,7 +103,8 @@ class TouchTracker:
             a, b = map(int, contact.geom)
             if self._ball_geom not in (a, b):
                 continue
-            body = model.geom_bodyid[b if a == self._ball_geom else a]
+            geom = b if a == self._ball_geom else a
+            body = model.geom_bodyid[geom]
             robot = self._root_to_robot.get(int(model.body_rootid[body]))
             if robot is not None:
-                yield robot
+                yield robot, geom

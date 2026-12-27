@@ -613,7 +613,7 @@ class OfficialGameControllerBridge:
         defends_x = -1 if team["defends"] == "left" else 1
         if kind == "throw_in":
             return clamped_x, sign_y * field.half_width, field.ball_radius
-        if kind in ("corner_kick", "goal_kick"):
+        if kind in ("corner_kick", "goal_kick", "indirect_free_kick"):
             return wb._referee.restart_position(kind, team["id"] - 1, (x, y, field.ball_radius))
         if kind == "penalty_kick":
             mark = wb.view_dimensions.penalty_dist
